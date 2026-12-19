@@ -354,6 +354,24 @@
                 <div class="set-note" data-i18n="settings.chartStyleNote">控制右键复制/导出的图表图像风格。</div>
               </div>
               <div class="set-card">
+                <div class="set-card-head" data-i18n="settings.numFmtCard">🔢 数值显示</div>
+                <div class="set-field">
+                  <span class="set-label" data-i18n="settings.numFmtMode">统计表格式</span>
+                  <select id="set-num-fmt-mode">
+                    <option value="auto" data-i18n="numFmt.auto">自适应（默认）</option>
+                    <option value="decimal" data-i18n="numFmt.decimal">固定小数位</option>
+                    <option value="significant" data-i18n="numFmt.significant">固定有效位数</option>
+                    <option value="sci" data-i18n="numFmt.sci">科学计数法</option>
+                  </select>
+                </div>
+                <div class="set-field" id="set-num-fmt-digits-field">
+                  <span class="set-label" id="set-num-fmt-digits-label">小数位数</span>
+                  <input id="set-num-fmt-digits" type="number" min="0" max="10" step="1" value="4" />
+                </div>
+                <div class="set-note set-num-preview" id="set-num-fmt-preview"></div>
+                <div class="set-note" data-i18n="settings.numFmtNote">作用于统计页的通道指标表。自适应=常规量级固定 4 位小数、超大或超小值用科学计数法；固定有效位数按总位数算（万用表「6 位半」的 7 位显示即选 7 位）；科学计数法只调尾数小数位。</div>
+              </div>
+              <div class="set-card">
                 <div class="set-card-head" data-i18n="settings.captureLogFmtCard">📝 捕获日志格式</div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.captureLogFmt">保存格式</span>

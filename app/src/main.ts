@@ -4,7 +4,8 @@
 import "./styles.css";
 import { t, getLang, persistLang, applyStaticI18n, type Lang } from "./i18n";
 import { IS_TAURI, IS_MOBILE, makeApi, closeSession, setActiveSession, onRaw, onEntries, onState, pickSavePath, listProbes, listChips, listUsbDevices, listHidDevices, saveTextFile, openPopupWindow, mcpStatus, mcpSetEnabled, mcpSetPort } from "./api";
-import type { ConnConfig, ConnKind, ConnPhase, ConnState, DataFormat, DType, EntriesBatch, HidDeviceInfo, McpStatus, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
+import type { ConnConfig, ConnKind, ConnPhase, ConnState, DataFormat, DType, EntriesBatch, HidDeviceInfo, McpStatus, PlotSnapshotDto, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
+import { DEFAULT_NUM_FMT, NUM_FMT_LIMITS, clampDigits, formatNumber, isNumFmtMode, normalizeNumFmt, type NumFmt, type NumFmtDigits, type NumFmtMode } from "./numfmt";
 import { createDropdown, type DropdownHandle } from "./dropdown";
 import { flattenChips, withAuto } from "./chips";
 import { openContextMenu, commonEditItems, type CtxItem } from "./contextmenu";
@@ -62,6 +63,10 @@ interface AppSettings {
   mcpEnabled: boolean;
   /** MCP 监听端口（后端不持久化，启动时同步。被环境变量锁定时不会下发） */
   mcpPort: number;
+  /** 统计表数值显示模式（见 numfmt.ts）：自适应 / 固定小数位 / 固定有效位数 / 科学计数法 */
+  numFmtMode: NumFmtMode;
+  /** 每种模式各自的位数（切模式不互相踩：小数位与有效位数不是一个量纲） */
+  numFmtDigits: NumFmtDigits;
 }
 const DEFAULT_SETTINGS: AppSettings = {
   logSize: 12.5,
@@ -78,8 +83,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   logDirMark: true,
   mcpEnabled: true,
   mcpPort: 8765,
+  numFmtMode: DEFAULT_NUM_FMT.mode,
+  numFmtDigits: { ...DEFAULT_NUM_FMT.digits },
 };
 const SETTINGS_KEY = "maxcom.settings";
+
+/** 位数输入框的标签文案随模式变化：同一个框在小数位/有效位数/尾数小数位三种语义间切换 */
+const NUM_FMT_LABEL_KEYS: Record<NumFmtMode, string> = {
+  auto: "settings.numFmtDigitsDecimal",
+  decimal: "settings.numFmtDigitsDecimal",
+  significant: "settings.numFmtDigitsSignificant",
+  sci: "settings.numFmtDigitsSci",
+};
 const THEME_PRESETS: Record<string, string> = {
   dark: "dark",
   light: "light",
@@ -114,7 +129,14 @@ const TERMINAL_THEMES: Record<string, { background: string; foreground: string; 
 
 function loadSettings(): AppSettings {
   try {
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<AppSettings>) };
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<AppSettings>;
+    const st = { ...DEFAULT_SETTINGS, ...raw };
+    // 数值显示格式存的是「每模式一份位数」的对象：旧库没有这两个字段、或被手改成脏值时，
+    // 统一在入口收敛一次，后面各处就能假定它合法（见 numfmt.normalizeNumFmt）
+    const nf = normalizeNumFmt({ mode: st.numFmtMode, digits: st.numFmtDigits });
+    st.numFmtMode = nf.mode;
+    st.numFmtDigits = nf.digits;
+    return st;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -2223,6 +2245,42 @@ class SessionApp {
     if (mcpEnabledInput) mcpEnabledInput.checked = st.mcpEnabled ?? true;
     const mcpPortInput = this.q<HTMLInputElement>("#set-mcp-port");
     if (mcpPortInput) mcpPortInput.value = String(st.mcpPort ?? 8765);
+    this.applyNumFmtControls(st);
+  }
+
+  /**
+   * 数值显示卡片（统计表格式）：模式 + 位数 + 预览。
+   * 位数输入框的语义随模式变化（小数位 / 有效位数 / 尾数小数位），所以标签、取值范围、
+   * 禁用态都要跟着走；预览行用**真实格式化函数**渲染样例 —— 只看标签没人猜得出
+   * 「选 7 位有效数字」到底长什么样，而这正是用户要调的。
+   */
+  applyNumFmtControls(st: AppSettings) {
+    const sel = this.q<HTMLSelectElement>("#set-num-fmt-mode");
+    if (sel) sel.value = st.numFmtMode;
+    const field = this.q<HTMLElement>("#set-num-fmt-digits-field");
+    const label = this.q<HTMLElement>("#set-num-fmt-digits-label");
+    const input = this.q<HTMLInputElement>("#set-num-fmt-digits");
+    if (field && label && input) {
+      const mode = st.numFmtMode;
+      const lim = NUM_FMT_LIMITS[mode];
+      // auto 的「4 位小数 + 超量级科学计数法」是内部约定，没有可调项 → 整行置灰（而不是留个改了没反应的框）
+      const auto = mode === "auto";
+      label.textContent = t(NUM_FMT_LABEL_KEYS[mode]);
+      input.min = String(lim.min);
+      input.max = String(lim.max);
+      input.value = String(st.numFmtDigits[mode]);
+      input.disabled = auto;
+      field.classList.toggle("is-disabled", auto);
+    }
+    const preview = this.q<HTMLElement>("#set-num-fmt-preview");
+    if (preview) {
+      const f: NumFmt = { mode: st.numFmtMode, digits: st.numFmtDigits };
+      preview.textContent = t("settings.numFmtPreview", {
+        a: formatNumber(149.976, f),
+        b: formatNumber(4.50614e6, f),
+        c: formatNumber(6.58651e-9, f),
+      });
+    }
   }
 
   /**
@@ -2349,6 +2407,24 @@ class SessionApp {
       explodeLayoutSel.addEventListener("change", () =>
         saveSettings({ ...currentSettings, explodeLayout: explodeLayoutSel.value as ExplodeLayout }),
       );
+    }
+    // 数值显示（统计表）：切模式只改 mode，位数按模式各存一份（见 numfmt.ts 的 NumFmtDigits）
+    const numFmtModeSel = this.q<HTMLSelectElement>("#set-num-fmt-mode");
+    if (numFmtModeSel) {
+      numFmtModeSel.addEventListener("change", () => {
+        const mode: NumFmtMode = isNumFmtMode(numFmtModeSel.value) ? numFmtModeSel.value : DEFAULT_NUM_FMT.mode;
+        saveSettings({ ...currentSettings, numFmtMode: mode });
+      });
+    }
+    const numFmtDigitsInput = this.q<HTMLInputElement>("#set-num-fmt-digits");
+    if (numFmtDigitsInput) {
+      numFmtDigitsInput.addEventListener("change", () => {
+        const mode = currentSettings.numFmtMode;
+        const d = clampDigits(mode, numFmtDigitsInput.value);
+        // 越界/非法输入不落库：先把框拨回合法值，避免「界面显示 99、实际按 10 生效」
+        numFmtDigitsInput.value = String(d);
+        saveSettings({ ...currentSettings, numFmtDigits: { ...currentSettings.numFmtDigits, [mode]: d } });
+      });
     }
     this.q("#set-reset").addEventListener("click", () =>
       // 保留 MCP 开关与端口：它们是「功能性」设置，不属于「恢复外观默认」的语义范围，
@@ -2945,6 +3021,8 @@ function applySettingsToAll() {
     s.logViewPage.refreshRowHeight();
     s.logViewPage.setRowsPerPage(currentSettings.logPageRows);
     s.syncDirMark();
+    // 统计表格式：即时重渲染（不必等下一轮 50ms 快照：设置页与统计页可能同时开着预览）
+    s.statsPage.setFormat({ mode: currentSettings.numFmtMode, digits: currentSettings.numFmtDigits });
   }
 }
 
@@ -3706,6 +3784,20 @@ if (!import.meta.env.DEV) {
 // 只重渲染设置页那张卡，不触碰会话/链路等业务状态（与 __MAXCOM_TERM_PROBE__ 同类）。
 (window as unknown as { __MAXCOM_MCP_STATUS__?: (s: McpStatus) => void }).__MAXCOM_MCP_STATUS__ = (s) =>
   applyMcpStatusToAll(s);
+
+// 统计表探针（仅回归/调试用）：jsdom 里的演示后端不产生通道指标，回归脚本靠它喂一条快照
+// 再读回表格文本 —— 这是验证「设置页改的数值格式真的落到统计表上」的唯一入口。
+// 只重渲染统计表，不触碰连接/链路等业务状态（与 __MAXCOM_TERM_PROBE__ 同类）。
+(window as unknown as { __MAXCOM_STATS_PROBE__?: (snap?: unknown) => unknown }).__MAXCOM_STATS_PROBE__ = (
+  snap?: unknown,
+) => {
+  const s = sessions.get(activeId);
+  if (!s) return null;
+  if (snap) s.statsPage.updateChannels(snap as PlotSnapshotDto);
+  return [...s.el.querySelectorAll<HTMLTableRowElement>("#ch-metrics tbody tr")].map((tr) =>
+    [...tr.children].map((td) => td.textContent ?? ""),
+  );
+};
 
 // 启动页淡出移除（HTML 内联元素，零依赖首帧即显）
 {
