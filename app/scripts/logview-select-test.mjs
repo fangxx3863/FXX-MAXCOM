@@ -63,7 +63,7 @@ const autoscroll = active().querySelector("#autoscroll");
 // 直连 LogViewPage 实例：入口只有页面方法，实例本身不暴露。
 // 演示后端 connect() 每 160ms 产出一批 → 用真实数据流验证（比手灌更贴近现场）。
 await active().querySelector("#connect-btn").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-await sleep(1500); // 演示连接 350ms + 若干批数据
+for (let i = 0; i < 100 && w.__MAXCOM_DEBUG__().lineCount <= 5; i++) await sleep(100); // 机器忙时数据来得慢
 const count0 = w.__MAXCOM_DEBUG__().lineCount;
 check(`连接后已积累数据（${count0} 行）`, count0 > 5);
 check("自动滚动默认开启（跟随最新）", autoscroll.checked === true);

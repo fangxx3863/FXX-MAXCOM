@@ -22,6 +22,12 @@ fn default_true() -> bool {
     true
 }
 
+/// 正则能否编译。过滤 / 染色引擎遇到编译不过的规则只是跳过，界面靠它把这样的规则标出来
+/// （语法以 `regex` 库为准，与 JS 的 RegExp 不同，前端自己判断会误判）。
+pub fn pattern_ok(pattern: &str) -> bool {
+    regex::Regex::new(pattern).is_ok()
+}
+
 #[derive(Debug, Clone)]
 struct CompiledRule {
     action: String,
@@ -135,6 +141,16 @@ mod tests {
             action: action.into(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn pattern_ok_follows_this_regex_engine() {
+        assert!(pattern_ok(r"a+b|\d{2}"));
+        assert!(pattern_ok(""));
+        assert!(!pattern_ok("(unclosed"));
+        // JS 的 RegExp 接受、本库不支持：只能由这里判断
+        assert!(!pattern_ok("a(?=b)"));
+        assert!(!pattern_ok(r"(a)\1"));
     }
 
     #[test]

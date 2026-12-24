@@ -1,4 +1,4 @@
-// 捕获相关纯函数：日志捕获格式 + 二进制捕获文件名（不含 DOM/Tauri 依赖，可单测）
+// 捕获相关纯函数：日志捕获格式 + 二进制捕获文件名（可单测）
 import type { EntriesBatch } from "./types";
 
 /** 日志捕获保存格式（设置下拉）。follow = 跟随当前标签页的显示格式 */
@@ -84,7 +84,7 @@ export function resolveLogFmt(setting: CaptureLogFormat, tabMode: string): Resol
   }
 }
 
-/** 日志捕获累计器：对齐收发页的 partial 续行语义，同一行只带一个时间戳 */
+/** 日志捕获累计器（浏览器演示用；桌面版由引擎的 logcapture.rs 边收边写盘，格式相同，改动时两边一起改） */
 export class LogCapture {
   readonly fmt: ResolvedLogFmt;
   readonly startMs: number;
@@ -92,7 +92,8 @@ export class LogCapture {
   hex = false;
   private lines: string[] = [];
   private prevTsMs: number | null = null;
-  private pending: { ts: number; text: string } | null = null;
+  /** 尚未结束的行；anchor 随行保存，停止捕获时要靠它换算时间戳 */
+  private pending: { ts: number; text: string; anchor: number } | null = null;
   private _count = 0;
 
   constructor(fmt: ResolvedLogFmt, startMs: number = Date.now()) {
@@ -112,7 +113,7 @@ export class LogCapture {
         if (this.pending) {
           this.mergePartial(text);
         } else {
-          this.pending = { ts: item.ts_ms, text };
+          this.pending = { ts: item.ts_ms, text, anchor };
         }
         continue;
       }
@@ -140,9 +141,18 @@ export class LogCapture {
     this._count++;
   }
 
-  /** 捕获完成的全文（含换行收尾） */
+  /** 链路（重新）建立：上一条链路没写完的半行就此结束，不与新链路的第一行粘在一起 */
+  closeOpenLine(): void {
+    if (!this.pending) return;
+    this.flush(this.pending.ts, this.pending.text, this.pending.anchor);
+    this.pending = null;
+  }
+
+  /** 捕获的全文（含换行收尾）。还没等到换行的末行（命令提示符等）也在内；只读，不改累计状态 */
   content(): string {
-    return this.lines.length ? this.lines.join("\n") + "\n" : "";
+    const p = this.pending;
+    const lines = p ? [...this.lines, captureLine(this.fmt, p.ts, p.text, p.anchor, this.prevTsMs)] : this.lines;
+    return lines.length ? lines.join("\n") + "\n" : "";
   }
 }
 
@@ -173,4 +183,15 @@ function portToken(device: string): string {
   const base = device.replace(/\\/g, "/").split("/").pop() ?? device;
   const m = base.match(/(tty(?:USB|ACM|AMA|S|O|LP|THS|XR)?\d+|cu\.[A-Za-z0-9._-]+|COM\d+)/i);
   return m ? m[0] : "";
+}
+
+/** 浏览器/演示模式：触发文本文件下载（Tauri 走 saveTextFile 落盘） */
+export function downloadTextFile(name: string, content: string) {
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
 }

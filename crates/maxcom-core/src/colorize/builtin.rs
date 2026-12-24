@@ -6,26 +6,25 @@ use super::ColoredSegment;
 
 /// 等级括号：`[D] [I] [W] [E] [F] [DEBUG]...`（行首，忽略大小写）→ 整行染色
 static LEVEL_BRACKET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"(?i)^\s*\[([DIFWE]|DEBUG|INFO|WARN(?:ING)?|ERROR|ERR|FATAL|CRITICAL)\]")
+    regex::Regex::new(r"(?i)^\s*\[(?:[DIFWE]|DEBUG|INFO|WARN(?:ING)?|ERROR|ERR|FATAL|CRITICAL)\]")
         .unwrap()
 });
 
 /// 等级关键词：关键词后必须跟 `:`/`>`/空白 分隔符，避免 "error handler" 正文误匹配（DoD③）
 static LEVEL_KEYWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(
-        r"(?i)(?:^\s*|^<)(DEBUG|INFO|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL|D|I|W|E|F)[:>\s]+",
+        r"(?i)(?:^\s*|^<)(?:DEBUG|INFO|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL|D|I|W|E|F)[:>\s]+",
     )
     .unwrap()
 });
 
 /// 键值对 `KEY: VALUE`
-static KV: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*):\s*([^,\s]+)").unwrap()
-});
+static KV: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]*:\s*[^,\s]+").unwrap());
 
 /// 数值：`0x..` / 浮点 / 整数
 static NUM: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"(0x[0-9A-Fa-f]+|\d+\.\d+|\d+)").unwrap());
+    std::sync::LazyLock::new(|| regex::Regex::new(r"0x[0-9A-Fa-f]+|\d+\.\d+|\d+").unwrap());
 
 /// 键值对 VALUE 强调色（暗底适配，COLOR-T07 Palette）
 pub const KV_COLOR: &str = "cyan";
@@ -47,28 +46,32 @@ fn level_style(level: &str) -> (Option<&'static str>, bool) {
     }
 }
 
-/// 等级括号规则（COLOR-T02）：`[W] ...` 整行染色。
-fn bracket_rule(line: &str) -> Option<Vec<ColoredSegment>> {
-    let m = LEVEL_BRACKET.captures(line)?;
-    let (color, bold) = level_style(m.get(1)?.as_str());
-    Some(vec![ColoredSegment::colored(
+/// 整行按等级染色。`head`：匹配到的行首部分，其中的字母就是等级
+fn level_line(line: &str, head: &str) -> Vec<ColoredSegment> {
+    let (color, bold) = level_style(head.trim_matches(|c: char| !c.is_ascii_alphabetic()));
+    vec![ColoredSegment::colored(
         line,
-        color.map(str::to_string),
+        color.map(Into::into),
         None,
         bold,
-    )])
+    )]
+}
+
+/// 等级括号规则（COLOR-T02）：`[W] ...` 整行染色。
+fn bracket_rule(line: &str) -> Option<Vec<ColoredSegment>> {
+    if !line.trim_start().starts_with('[') {
+        return None; // 绝大多数行到此为止，不必动用正则
+    }
+    Some(level_line(line, LEVEL_BRACKET.find(line)?.as_str()))
 }
 
 /// 等级关键词规则（COLOR-T03）：`WARN: ...` / `<E> ...` 整行染色。
 fn keyword_rule(line: &str) -> Option<Vec<ColoredSegment>> {
-    let m = LEVEL_KEYWORD.captures(line)?;
-    let (color, bold) = level_style(m.get(1)?.as_str());
-    Some(vec![ColoredSegment::colored(
-        line,
-        color.map(str::to_string),
-        None,
-        bold,
-    )])
+    let word = line.strip_prefix('<').unwrap_or(line.trim_start());
+    if !word.starts_with(|c| "DIWEFCdiwefc".contains(c)) {
+        return None;
+    }
+    Some(level_line(line, LEVEL_KEYWORD.find(line)?.as_str()))
 }
 
 /// 键值对规则（COLOR-T04）：`KEY: VALUE` 的 VALUE 用强调色，KEY 默认色。
@@ -77,19 +80,24 @@ fn kv_rule(line: &str) -> Option<Vec<ColoredSegment>> {
     // （含 KEY 与 VALUE 之间的 ": " 分隔符）都必须出现在输出里。
     let mut segs = Vec::new();
     let mut pos = 0;
-    for m in KV.captures_iter(line) {
-        let whole = m.get(0)?;
-        let key = m.get(1)?;
-        let val = m.get(2)?;
+    if !line.contains(':') {
+        return None;
+    }
+    // 不取捕获组：KEY 里没有冒号、VALUE 不以空白开头，按这两点切开即可，而取捕获组慢得多
+    for whole in KV.find_iter(line) {
+        let (key, rest) = whole.as_str().split_once(':')?;
+        let val = rest.trim_start();
         if whole.start() > pos {
             segs.push(ColoredSegment::plain(&line[pos..whole.start()]));
         }
-        segs.push(ColoredSegment::plain(key.as_str())); // KEY 默认色
-                                                        // 关键：KEY 与 VALUE 之间的分隔符（如 ": "）原样保留，绝不吞字符
-        segs.push(ColoredSegment::plain(&line[key.end()..val.start()]));
+        segs.push(ColoredSegment::plain(key)); // KEY 默认色
+
+        // 关键：KEY 与 VALUE 之间的分隔符（如 ": "）原样保留，绝不吞字符
+        let gap = whole.start() + key.len()..whole.end() - val.len();
+        segs.push(ColoredSegment::plain(&line[gap]));
         segs.push(ColoredSegment::colored(
-            val.as_str(),
-            Some(KV_COLOR.to_string()),
+            val,
+            Some(KV_COLOR.into()),
             None,
             false,
         ));
@@ -114,7 +122,7 @@ fn number_rule(line: &str) -> Option<Vec<ColoredSegment>> {
         }
         segs.push(ColoredSegment::colored(
             m.as_str(),
-            Some(NUM_COLOR.to_string()),
+            Some(NUM_COLOR.into()),
             None,
             false,
         ));

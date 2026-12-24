@@ -4,7 +4,8 @@
 //  1. 查找**不过滤**任何行 —— 命中行高亮，未命中行照常显示。行数与会话内容不变。
 //  2. Ctrl+F 打开自绘查找栏（取代 WebView2 内建查找条）；Esc 关闭；Enter/Shift+Enter 跳转。
 //     注意：Ctrl+F 只在**收发页**拦截；终端页直通远端、不接管（见 term-find-test.mjs）。
-//  3. 计数 n/total 正确，且给出命中「分布刻度」（#find-marks 内 <i> 个数 = 命中行数）。
+//  3. 计数 n/total 正确，且给出命中「分布刻度」（#find-marks 内每个像素行至多一个 <i>，命中稀疏时
+//     即每行一个；命中数万行时逐条建元素会卡死窗口）。清空后计数与刻度归零。
 //  4. 非法正则退化为字面子串匹配（与快捷过滤同策略）。
 // 历史背景：WebView2 内建的 Ctrl+F 查找条渲染在网页 DOM 之外，无法用 CSS 移动，
 //   故改为关闭浏览器加速键 + 网页自绘查找栏（见 app/src-tauri/src/win32.rs）。
@@ -133,6 +134,24 @@ async function partA() {
   check("部分A：刻度轨可见（has-find）", s.querySelector("#log-view-wrap").classList.contains("has-find"));
   check("部分A：刻度 top 随行号单调不减", marks.every((m, i) => i === 0 || parseFloat(m.style.top) >= parseFloat(marks[i - 1].style.top)));
   check("部分A：恰好一条刻度标记为当前(cur)", marks.filter((m) => m.className === "cur").length === 1);
+
+  // 命中比像素多：刻度数不得超过轨道像素数（当前命中另算），且仍恰有一条 cur
+  const rail = s.querySelector("#find-marks");
+  for (let i = 0; i < 60 && w.__MAXCOM_DEBUG__().lineCount < 8; i++) await sleep(200); // 等够行数，机器忙时出数慢
+  Object.defineProperty(rail, "clientHeight", { value: 3, configurable: true });
+  input.value = ".";
+  input.dispatchEvent(new w.Event("input", { bubbles: true }));
+  const packed = [...rail.querySelectorAll("i")];
+  const nHits = w.__MAXCOM_DEBUG__().findMatches.length;
+  check(`部分A：命中多于像素时刻度合并（${nHits} 命中 → ${packed.length} 条）`, nHits > 5 && packed.length <= 4 && packed.filter((m) => m.className === "cur").length === 1);
+  delete rail.clientHeight;
+
+  // 清空：计数与刻度立即归零；检索词还在，新来的行重新计
+  s.querySelector("#clear-log").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  check(`部分A：清空后计数归零（${s.querySelector("#find-count").textContent}）`, s.querySelector("#find-count").classList.contains("empty") && !rail.querySelector("i"));
+  for (let i = 0; i < 60 && !w.__MAXCOM_DEBUG__().findMatches.length; i++) await sleep(200);
+  await sleep(300); // 计数刷新是合并通知
+  check(`部分A：清空后新来的行重新计数（${s.querySelector("#find-count").textContent}）`, /^1\/[1-9]/.test(s.querySelector("#find-count").textContent));
 
   // Esc 关闭并清理
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

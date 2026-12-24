@@ -12,6 +12,19 @@ pub const SUPPORTED_ENCODINGS: [&str; 4] = ["utf-8", "gbk", "gb2312", "latin-1"]
 /// 自动检测标记
 pub const AUTO: &str = "auto";
 
+/// 把用户/外部给的编码名归一成 [`SUPPORTED_ENCODINGS`] 或 [`AUTO`]（容忍大小写与常见别名）。
+/// 认不得返回 None：解码器对未知名字一律按 latin-1 兜底，放进去就是不声不响的乱码。
+pub fn canonical_encoding(name: &str) -> Option<&'static str> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "auto" => AUTO,
+        "utf-8" | "utf8" => "utf-8",
+        "gbk" | "cp936" => "gbk",
+        "gb2312" => "gb2312",
+        "latin-1" | "latin1" | "iso-8859-1" => "latin-1",
+        _ => return None,
+    })
+}
+
 /// 编码检测器。`detect` 无状态可复用；整体语义对齐 Python 版：
 /// BOM → utf-8；合法 UTF-8 → utf-8；否则 chardetng 猜 GBK 家族 → gbk；
 /// 判不了 → "auto"（调用方 decode 时退化为 latin-1 保显示）。
@@ -446,6 +459,17 @@ impl StreamDecoder {
     ///
     /// 非法字节按 U+FFFD 替换(等价 errors="replace"),绝不失败。
     pub fn feed(&mut self, data: &[u8]) -> DecodedChunk {
+        // 纯 ASCII 且没有遗留：不论什么编码都原样解出，也不构成检测证据
+        if self.pending.is_empty() && data.is_ascii() {
+            self.observe(&[]);
+            self.pending_enc = self.enc_for(data);
+            return DecodedChunk {
+                text: data.iter().map(|&b| char::from(b)).collect(),
+                raw: data.to_vec(),
+                consumed: data.len(),
+                has_tail: false,
+            };
+        }
         let mut chunk = DecodedChunk::default();
 
         // 1) 合并上一批留下的「半个字符」(尚未产出、也尚未进检测窗口)

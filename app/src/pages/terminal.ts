@@ -5,6 +5,9 @@ import "@xterm/xterm/css/xterm.css";
 import { SearchAddon } from "@xterm/addon-search";
 import type { SessionApi } from "../api";
 import { t } from "../i18n";
+import { iconEl, iconText, type IconName } from "../icons";
+import { cssVar } from "../cssvar";
+import type { TerminalTheme } from "../theme";
 
 export class TerminalPage {
   private term = new Terminal({
@@ -17,8 +20,11 @@ export class TerminalPage {
       background: "#14161a",
       foreground: "#dce0e8",
       cursor: "#4da3ff",
+      selectionBackground: "#dce0e840",
     },
     scrollback: 10000,
+    // 设备发来的 ANSI 色按深底设计，浅色主题上会看不清：对比度不足时由 xterm 自动加深/提亮
+    minimumContrastRatio: 4.5,
     // SearchAddon 的 decorations（命中高亮 + 滚动条 overview ruler）内部走
     // terminal.registerDecoration()，那是 xterm 的 **proposed API**，不开这个开关
     // 会在 findNext 里抛 "You must set the allowProposedApi option to true"。
@@ -28,6 +34,8 @@ export class TerminalPage {
   });
   private fit = new FitAddon();
   private search = new SearchAddon();
+  private off = new AbortController(); // window 上的监听，关闭标签页时一起摘掉
+  private ro = new ResizeObserver(() => this.syncPtySize());
   private lastCols = 0;
   private lastRows = 0;
 
@@ -48,7 +56,7 @@ export class TerminalPage {
     this.term.loadAddon(this.search);
     this.term.open(host);
     this.syncPtySize();
-    new ResizeObserver(() => this.syncPtySize()).observe(host);
+    this.ro.observe(host);
 
     this.term.onResize(({ cols, rows }) => {
       if (cols > 0 && rows > 0 && (cols !== this.lastCols || rows !== this.lastRows)) {
@@ -81,7 +89,7 @@ export class TerminalPage {
     });
     echoLabel.append(echoChk, document.createTextNode(t("term.localEcho")));
     const clearBtn = document.createElement("button");
-    clearBtn.textContent = t("term.clear");
+    clearBtn.append(...iconText("trash", t("term.clear")));
     clearBtn.addEventListener("click", () => this.clear());
 
     // 常驻查找条：放在工具条右侧的空白区（左侧只有「本地回显 / 清屏」，本就空着），
@@ -104,16 +112,17 @@ export class TerminalPage {
     findCount.id = "term-find-count";
     findCount.className = "empty";
     findCount.textContent = t("find.none");
-    const mkBtn = (id: string, label: string, title: string) => {
+    const mkBtn = (id: string, icon: IconName, title: string) => {
       const b = document.createElement("button");
       b.id = id;
-      b.textContent = label;
+      b.className = "icon-btn";
+      b.append(iconEl(icon));
       b.title = title;
       return b;
     };
-    const prevBtn = mkBtn("term-find-prev", "↑", t("find.prev"));
-    const nextBtn = mkBtn("term-find-next", "↓", t("find.next"));
-    const clearBtn2 = mkBtn("term-find-clear", "✕", t("find.clear"));
+    const prevBtn = mkBtn("term-find-prev", "arrow-up", t("find.prev"));
+    const nextBtn = mkBtn("term-find-next", "arrow-down", t("find.next"));
+    const clearBtn2 = mkBtn("term-find-clear", "close", t("find.clear"));
     findWrap.append(findInput, findCount, prevBtn, nextBtn, clearBtn2);
     bar.append(echoLabel, clearBtn, findWrap);
     el.prepend(bar);
@@ -161,12 +170,21 @@ export class TerminalPage {
 
     // 原始流由 main 按会话路由进来（feed）；窗口尺寸变化时自适应。
     // 注意：resize 监听挂在 window 上，多标签共享无妨——fit 只作用于本实例。
-    window.addEventListener("resize", () => this.fit.fit());
+    window.addEventListener("resize", () => this.fit.fit(), { signal: this.off.signal });
   }
 
-  /** 原始字节流入终端渲染（main 的事件路由按 session 分发） */
-  feed(bytes: Uint8Array) {
-    this.term.write(bytes);
+  /** 关闭标签页：释放 xterm 与全局监听，否则整页 DOM 和滚动缓冲都被它们留住 */
+  dispose() {
+    this.off.abort();
+    this.ro.disconnect();
+    this.term.dispose();
+  }
+
+  /** 原始字节流入终端渲染（main 的事件路由按 session 分发）；解析完才算完成。skipped = 这之前跳过的字节数 */
+  feed(bytes: Uint8Array, skipped = 0): Promise<void> {
+    // 可能断在转义序列中间：先取消它（CAN）并复位颜色，再注明
+    if (skipped) this.term.write(`\x18\x1b[0m\r\n\x1b[2m${t("term.skipped", { n: skipped.toLocaleString("en-US") })}\x1b[0m\r\n`);
+    return new Promise((done) => this.term.write(bytes, done));
   }
 
   writeln(s: string) {
@@ -186,7 +204,9 @@ export class TerminalPage {
     return this.term.rows || 24;
   }
 
-  syncPtySize() {
+  /** force：远端尺寸可能已被弹出小窗改掉，本窗口没变也重发一次 */
+  syncPtySize(force = false) {
+    if (force) this.lastCols = this.lastRows = 0;
     try {
       this.fit.fit();
     } catch {}
@@ -199,8 +219,18 @@ export class TerminalPage {
     }
   }
 
-  setTheme(theme: { background: string; foreground: string; cursor: string }) {
+  setTheme(theme: TerminalTheme) {
+    // 每次存设置都会走到这里：颜色没变就别动，否则会把用户的选区换成查找命中
+    const cur = this.term.options.theme;
+    if (cur && cur.background === theme.background && cur.foreground === theme.foreground && cur.cursor === theme.cursor) return;
     this.term.options.theme = theme;
+    const q = this.findInput?.value;
+    if (!q) return;
+    // 命中高亮的颜色在搜索时就定死了，得重搜一遍；视口留在原处
+    const y = this.term.buffer.active.viewportY;
+    this.search.clearDecorations();
+    this.searchNext(q, true);
+    this.term.scrollToLine(y);
   }
 
   clear() {
@@ -231,13 +261,13 @@ export class TerminalPage {
 
   /** 全部命中的高亮 + 当前命中的强调色 + overview ruler 色（随主题 accent 走） */
   private searchDecorationOptions() {
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4da3ff";
+    const accent = cssVar("--accent");
     const hex = /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : "#4da3ff";
     return {
       caseSensitive: false,
       regex: false,
       decorations: {
-        matchBackground: hex + "38",       // 半透明底：全部命中
+        matchBackground: blendHex(hex, cssVar("--bg"), 0.3), // 淡底：全部命中
         matchOverviewRuler: hex,
         activeMatchBackground: hex,        // 实色：当前命中
         activeMatchColorOverviewRuler: hex,
@@ -353,4 +383,13 @@ export class TerminalPage {
   debugWrite(text: string) {
     this.term.write(text);
   }
+}
+
+/** a 以 alpha 叠在 b 上的实色。xterm 的 decoration 只认 #RRGGBB，带透明度会被当成实色画 */
+function blendHex(a: string, b: string, alpha: number): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(b)) return a;
+  const at = (h: string, i: number) => parseInt(h.slice(i, i + 2), 16);
+  return "#" + [1, 3, 5]
+    .map((i) => Math.round(at(a, i) * alpha + at(b, i) * (1 - alpha)).toString(16).padStart(2, "0"))
+    .join("");
 }

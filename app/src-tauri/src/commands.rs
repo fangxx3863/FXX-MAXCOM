@@ -2,17 +2,20 @@
 //! 多会话：每个标签页一个独立 SessionManager，按前端传来的 session id 索引；
 //! 首次访问惰性创建（自带会话标签的事件出口），close_session 时移除并断开。
 
-use crate::events::TauriEvents;
+use crate::events::{TauriEvents, UiOutbox};
 use maxcom_core::colorize::ColorRule;
 use maxcom_core::filter::FilterRule;
+use maxcom_core::plot::buffer::{PlotCsvQuery, PlotViewDto, PlotViewQuery};
 use maxcom_core::plot::format::DataFormat;
 use maxcom_core::stats::StatsSnapshot;
+use maxcom_engine::logcapture::LogFmt;
+use maxcom_engine::outbox::Kind;
+use maxcom_engine::registry::{Closing, SessionRegistry};
 use maxcom_engine::session::{ConnState, LogOptions, PlotSnapshotDto, SendPayload, SessionManager};
 #[cfg(feature = "desktop")]
 use maxcom_engine::transport::{ChipFamilyInfo, FlashConfig, ProbeInfo};
 use maxcom_engine::transport::{ConnConfig, PortInfo};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
@@ -23,7 +26,8 @@ use tauri::{AppHandle, Emitter, State};
 #[derive(Clone)]
 pub struct AppState {
     app: AppHandle,
-    sessions: Arc<Mutex<HashMap<String, Arc<SessionManager>>>>,
+    pub outbox: Arc<UiOutbox>,
+    sessions: SessionRegistry,
     /// 用户正在查看的会话 id（前端 activate 时同步）。
     /// MCP 用它决定「省略 session 时操作哪个会话」—— 把 AI 的动作直接落在用户眼前
     /// 那个页面上，而不是一条谁也看不见的隐藏链路里。
@@ -32,56 +36,49 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(app: AppHandle) -> Self {
+        let outbox = Arc::new(UiOutbox::default());
+        let (ui, handle) = (outbox.clone(), app.clone());
+        std::thread::spawn(move || crate::events::pump(handle, ui));
         Self {
             app,
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            outbox,
+            sessions: SessionRegistry::default(),
             active: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// 取（或创建）指定会话的 SessionManager 并执行闭包
-    pub fn with<T>(&self, session: &str, f: impl FnOnce(&SessionManager) -> T) -> T {
-        let mgr = self.get_or_create(session);
-        f(&mgr)
+    /// 对标签页的会话执行闭包；标签页已关闭则返回默认值。
+    pub fn with<T: Default>(&self, session: &str, f: impl FnOnce(&SessionManager) -> T) -> T {
+        self.tab(session).map_or_else(T::default, |mgr| f(&mgr))
     }
 
-    /// 取（或创建）会话句柄（Arc 克隆），返回后不再持有 sessions 全局锁。
-    /// 供长时间/阻塞命令在锁外、甚至阻塞线程池里执行。
-    pub fn get_or_create(&self, session: &str) -> Arc<SessionManager> {
-        self.get_or_create_with(session, None)
+    /// 标签页的会话，见 [`SessionRegistry::tab`]。界面的命令一律经它：不等待，也不复活已关闭的
+    pub fn tab(&self, session: &str) -> Option<Arc<SessionManager>> {
+        let events = || TauriEvents::new(self.outbox.clone(), session.into());
+        self.sessions
+            .tab(session, || SessionManager::new(Arc::new(events())))
     }
 
-    /// 取（或创建）会话，并允许指定事件出口。
-    ///
-    /// `events` 为 `Some` 时改用该出口 —— MCP 自建的无界面会话用它挂丢弃式出口
+    /// 取（或创建）会话，供 MCP 使用：它自建的会话没有界面，`events` 是丢弃式出口
     /// （`maxcom_mcp::NullEvents`），避免每个接收字节都做一次 base64 + emit。
     /// 已存在的会话一律返回原对象（事件出口已是既定事实，不中途替换）。
-    pub fn get_or_create_with(
+    pub fn get_or_create(
         &self,
         session: &str,
-        events: Option<Arc<dyn maxcom_engine::session::SessionEvents>>,
+        events: Arc<dyn maxcom_engine::session::SessionEvents>,
     ) -> Arc<SessionManager> {
-        let mut map = self.sessions.lock().unwrap();
-        if let Some(mgr) = map.get(session) {
-            return mgr.clone();
-        }
-        let id = session.to_string();
-        let ev = events.unwrap_or_else(|| {
-            Arc::new(TauriEvents::new(self.app.clone(), id.clone()))
-        });
-        let mgr = Arc::new(SessionManager::new(ev));
-        map.insert(id, mgr.clone());
-        mgr
+        self.sessions
+            .get_or_create(session, || SessionManager::new(events))
     }
 
     /// 取出会话句柄（Arc 克隆）；会话不存在返回 None。
     pub fn get_mgr(&self, session: &str) -> Option<Arc<SessionManager>> {
-        self.sessions.lock().unwrap().get(session).cloned()
+        self.sessions.get(session)
     }
 
     /// 列出当前所有会话 id（前端标签页 + MCP 自建会话）。顺序不定，调用方自行排序。
     pub fn session_ids(&self) -> Vec<String> {
-        self.sessions.lock().unwrap().keys().cloned().collect()
+        self.sessions.ids()
     }
 
     /// 记录用户当前正在查看的会话（前端切标签页时同步）。
@@ -94,19 +91,25 @@ impl AppState {
         self.active.lock().unwrap().clone()
     }
 
-    /// 关闭会话：移除即触发 Drop → 断开连接、停线程。
-    /// 正在进行的连接尝试一并取消（否则标签页关了，后台还在握手并可能装上一个会话）。
-    pub fn close(&self, session: &str) {
-        let mgr = self.sessions.lock().unwrap().remove(session);
-        if let Some(m) = mgr {
-            m.cancel_connect();
-        }
-        // 活动会话被关掉时清空记录：否则 MCP 会继续把操作指向一个已不存在的页面。
-        // （前端关标签页后紧接着会 activate 下一个并重新同步，这里只是兜住 MCP 自关的路径）
+    /// MCP 关闭会话，见 [`SessionRegistry::release`]
+    pub fn release(&self, session: &str) -> bool {
+        self.sessions.release(session)
+    }
+
+    /// 标签页关闭：从会话表里移除，立即返回；断开连接由返回的 [`Closing`] 完成，可能要几秒。
+    pub fn begin_close(&self, session: &str) -> Option<Closing> {
+        let closing = self.sessions.begin_close(session);
+        // 活动会话被关掉时清空记录：前端切到下一个标签页之前，MCP 不能指向一个已不存在的页面。
         let mut act = self.active.lock().unwrap();
         if act.as_deref() == Some(session) {
             *act = None;
         }
+        closing
+    }
+
+    /// 程序退出前的收尾，见 [`SessionRegistry::shutdown`]
+    pub fn shutdown(&self) {
+        self.sessions.shutdown();
     }
 }
 
@@ -134,6 +137,8 @@ impl From<LogOptionsDto> for LogOptions {
         }
     }
 }
+
+const CLOSED: &str = "会话已关闭";
 
 /// 枚举串口。系统枚举（尤其含蓝牙虚拟串口时）可能耗时上百毫秒，
 /// 丢到阻塞线程池，避免同步命令在主线程上卡住界面。
@@ -207,7 +212,7 @@ pub async fn modem_transfer(
 ) -> Result<(), String> {
     use crate::events::{FlashProgressPayload, EV_FLASH};
     // 先取出会话句柄（释放 sessions 全局锁），再把阻塞的协议传输丢到阻塞线程池，
-    // 避免主线程/全局锁被 ZMODEM 无响应时的长等待（10s~120s）卡死 UI。
+    // 避免主线程/全局锁被长达数分钟的传输卡死 UI。
     let mgr = state
         .get_mgr(&session)
         .ok_or_else(|| "会话不存在或已关闭".to_string())?;
@@ -260,7 +265,7 @@ pub async fn connect(
     config: ConnConfig,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mgr = state.get_or_create(&session);
+    let mgr = state.tab(&session).ok_or(CLOSED)?;
     tauri::async_runtime::spawn_blocking(move || mgr.begin_connect(config))
         .await
         .map_err(|e| format!("连接任务异常: {e}"))?
@@ -276,35 +281,66 @@ pub fn cancel_connect(session: String, state: State<'_, AppState>) -> bool {
 /// join 引擎线程可能短暂等待，故丢到阻塞线程池，避免卡主线程。
 #[tauri::command]
 pub async fn disconnect(session: String, state: State<'_, AppState>) -> Result<(), String> {
-    let mgr = state.get_or_create(&session);
+    let Some(mgr) = state.tab(&session) else {
+        return Ok(());
+    };
     tauri::async_runtime::spawn_blocking(move || mgr.disconnect())
         .await
         .map_err(|e| format!("断开任务异常: {e}"))
 }
 
+/// 是否正在传输文件或烧录，此时关闭会留下不完整的固件。
+/// `session` 省略 = 整个程序（含 MCP 发起的）；烧录不属于任何标签页，关标签页也不会打断它
+#[tauri::command]
+pub fn transfer_running(session: Option<String>, state: State<'_, AppState>) -> bool {
+    #[cfg(feature = "desktop")]
+    if session.is_none() && maxcom_engine::transport::flashing::is_running() {
+        return true;
+    }
+    state.sessions.is_transferring(session.as_deref())
+}
+
 /// 主动查询当前连接状态（按 ConnPhase 上报，前端据此渲染按钮/指示灯）
 #[tauri::command]
 pub fn conn_state(session: String, state: State<'_, AppState>) -> ConnState {
-    state.with(&session, |mgr| mgr.conn_state())
+    let mgr = state.tab(&session);
+    mgr.map_or_else(|| ConnState::down(String::new(), None), |m| m.conn_state())
+}
+
+/// 在阻塞线程池里使用写通道（发送 / 引脚 / 窗口尺寸）。
+///
+/// 同步命令跑在主线程上，而对端停止接收时一次写入会一直等着 —— 期间整个界面
+/// 连「断开」都点不了。代价是线程池不保证先后，顺序由前端 `callqueue.ts` 逐个下发保证。
+///
+/// 会话由调用方取好传入：迟到的调用不得把已关闭的会话重新造出来。
+async fn on_write_path<T: Send + 'static>(
+    mgr: Option<Arc<SessionManager>>,
+    f: impl FnOnce(&SessionManager) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let mgr = mgr.ok_or("未连接")?;
+    tauri::async_runtime::spawn_blocking(move || f(&mgr))
+        .await
+        .map_err(|e| format!("发送任务异常: {e}"))?
 }
 
 #[tauri::command]
-pub fn send(
+pub async fn send(
     session: String,
     payload: SendPayload,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    state.with(&session, |mgr| mgr.send(&payload))
+    on_write_path(state.get_mgr(&session), move |mgr| mgr.send(&payload)).await
 }
 
 #[tauri::command]
-pub fn resize_pty(
+pub async fn resize_pty(
     session: String,
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.with(&session, |mgr| mgr.resize_pty(cols, rows))
+    // 尺寸在连接之前就会上报（供 MCP 发起的连接使用），所以唯独这里允许创建会话
+    on_write_path(state.tab(&session), move |mgr| mgr.resize_pty(cols, rows)).await
 }
 
 #[tauri::command]
@@ -330,6 +366,15 @@ pub fn set_color_rules(
     });
 }
 
+/// 逐条判断规则的正则能否编译（引擎对编译不过的规则只会静默跳过）
+#[tauri::command(async)]
+pub fn check_patterns(patterns: Vec<String>) -> Vec<bool> {
+    patterns
+        .iter()
+        .map(|p| maxcom_core::filter::pattern_ok(p))
+        .collect()
+}
+
 #[tauri::command]
 pub fn clear_log(session: String, state: State<'_, AppState>) {
     state.with(&session, |mgr| mgr.clear_log());
@@ -350,23 +395,79 @@ pub fn set_plot_buffer(session: String, capacity: u32, state: State<'_, AppState
     state.with(&session, |mgr| mgr.set_plot_buffer(capacity as usize));
 }
 
+/// 绘图取数类命令一律在阻塞线程池执行：同步命令跑在主线程上，大缓冲时会拖住界面。
+async fn plot_job<T: Send + 'static>(
+    session: String,
+    state: State<'_, AppState>,
+    f: impl FnOnce(&SessionManager) -> T + Send + 'static,
+) -> Result<T, String> {
+    let mgr = state.tab(&session).ok_or(CLOSED)?;
+    tauri::async_runtime::spawn_blocking(move || f(&mgr))
+        .await
+        .map_err(|e| format!("绘图任务异常: {e}"))
+}
+
 #[tauri::command]
-pub fn plot_snapshot(
+pub async fn plot_snapshot(
     session: String,
     max_points: u32,
     state: State<'_, AppState>,
-) -> PlotSnapshotDto {
-    state.with(&session, |mgr| mgr.plot_snapshot(max_points as usize))
+) -> Result<PlotSnapshotDto, String> {
+    plot_job(session, state, move |m| {
+        m.plot_snapshot(max_points as usize)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_dtr(session: String, on: bool, state: State<'_, AppState>) -> Result<(), String> {
-    state.with(&session, |mgr| mgr.set_dtr(on))
+pub async fn plot_view(
+    session: String,
+    query: PlotViewQuery,
+    state: State<'_, AppState>,
+) -> Result<PlotViewDto, String> {
+    plot_job(session, state, move |m| m.plot_view(&query)).await
+}
+
+/// 冻结 / 解冻波形（后台继续采集）
+#[tauri::command]
+pub async fn plot_hold(
+    session: String,
+    on: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    plot_job(session, state, move |m| m.plot_hold(on)).await
 }
 
 #[tauri::command]
-pub fn set_rts(session: String, on: bool, state: State<'_, AppState>) -> Result<(), String> {
-    state.with(&session, |mgr| mgr.set_rts(on))
+pub async fn plot_clear(session: String, state: State<'_, AppState>) -> Result<(), String> {
+    plot_job(session, state, |m| m.plot_clear()).await
+}
+
+/// 无帧头的二进制格式错位时跳过 1 字节重新对齐
+#[tauri::command]
+pub async fn plot_skip_byte(session: String, state: State<'_, AppState>) -> Result<(), String> {
+    plot_job(session, state, |m| m.plot_skip_byte()).await
+}
+
+/// 全分辨率导出波形（path 由前端 dialog 插件取得），返回写入行数
+#[tauri::command]
+pub async fn plot_export_csv(
+    session: String,
+    path: String,
+    query: PlotCsvQuery,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    plot_job(session, state, move |m| m.plot_export_csv(&path, &query)).await?
+}
+
+#[tauri::command]
+pub async fn set_dtr(session: String, on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    on_write_path(state.get_mgr(&session), move |mgr| mgr.set_dtr(on)).await
+}
+
+#[tauri::command]
+pub async fn set_rts(session: String, on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    on_write_path(state.get_mgr(&session), move |mgr| mgr.set_rts(on)).await
 }
 
 #[tauri::command]
@@ -374,37 +475,96 @@ pub fn set_auto_reconnect(session: String, on: bool, state: State<'_, AppState>)
     state.with(&session, |mgr| mgr.set_auto_reconnect(on));
 }
 
-#[tauri::command]
-pub fn start_capture(session: String, state: State<'_, AppState>) {
-    state.with(&session, |mgr| mgr.start_capture());
+// 捕获相关的命令都不占界面线程：保存可能要复制几个 GB，磁盘忙时查询状态也要等正在进行的写入
+
+#[tauri::command(async)]
+pub fn start_capture(session: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.tab(&session).ok_or(CLOSED)?.start_capture()
 }
 
 /// 停止捕获并落盘（path 由前端 dialog 插件取得），返回写入字节数
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_capture(
     session: String,
     path: String,
     state: State<'_, AppState>,
 ) -> Result<u64, String> {
-    state.with(&session, |mgr| mgr.save_capture(&path))
+    state.tab(&session).ok_or(CLOSED)?.save_capture(&path)
 }
 
 /// 取消捕获：丢弃临时文件，不保存
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_capture(session: String, state: State<'_, AppState>) {
     state.with(&session, |mgr| mgr.cancel_capture());
 }
 
-/// (捕获中?, 已捕获字节, 超限丢弃字节)
-#[tauri::command]
+/// (捕获中?, 已捕获字节, 临时文件写入失败而丢失的字节)
+#[tauri::command(async)]
 pub fn capture_state(session: String, state: State<'_, AppState>) -> (bool, u64, u64) {
     state.with(&session, |mgr| mgr.capture_state())
 }
 
-/// 标签页关闭时调用：销毁该会话（断开连接、回收线程）
+#[tauri::command(async)]
+pub fn start_log_capture(
+    session: String,
+    fmt: LogFmt,
+    hex: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    (state.tab(&session).ok_or(CLOSED)?).start_log_capture(fmt, hex)
+}
+
+/// 捕获中切换 HEX 显示
+#[tauri::command(async)]
+pub fn set_log_capture_hex(session: String, hex: bool, state: State<'_, AppState>) {
+    state.with(&session, |mgr| mgr.set_log_capture_hex(hex));
+}
+
+/// 把日志捕获写到 path 并结束捕获，返回写入字节数
+#[tauri::command(async)]
+pub fn save_log_capture(
+    session: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    state.tab(&session).ok_or(CLOSED)?.save_log_capture(&path)
+}
+
+/// 放弃日志捕获：丢弃临时文件，不保存
+#[tauri::command(async)]
+pub fn cancel_log_capture(session: String, state: State<'_, AppState>) {
+    state.with(&session, |mgr| mgr.cancel_log_capture());
+}
+
+/// (捕获中?, 已捕获行数, 临时文件写入失败而丢失的字节)
+#[tauri::command(async)]
+pub fn log_capture_state(session: String, state: State<'_, AppState>) -> (bool, u64, u64) {
+    state.with(&session, |mgr| mgr.log_capture_state())
+}
+
+/// 窗口开始接收一类数据（`session` = 只要这个会话的）；页面重新加载后再调一次即从头开始
+#[tauri::command(async)]
+pub fn attach_events(
+    window: tauri::WebviewWindow,
+    kind: Kind,
+    session: Option<String>,
+    state: State<'_, AppState>,
+) {
+    state.outbox.attach(window.label(), kind, session);
+}
+
+/// 窗口处理完一批，见 [`maxcom_engine::outbox`]
+#[tauri::command(async)]
+pub fn ack_events(window: tauri::WebviewWindow, kind: Kind, state: State<'_, AppState>) {
+    state.outbox.ack(window.label(), kind);
+}
+
+/// 标签页关闭时调用：销毁该会话。断开连接可能要几秒，放到后台，免得窗口跟着卡住。
 #[tauri::command]
 pub fn close_session(session: String, state: State<'_, AppState>) {
-    state.close(&session);
+    if let Some(closing) = state.begin_close(&session) {
+        tauri::async_runtime::spawn_blocking(move || closing.finish());
+    }
 }
 
 /// 保存任意文本文件（CSV 导出等；path 由前端 dialog 插件取得），返回写入字节数

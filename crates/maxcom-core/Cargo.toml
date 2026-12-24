@@ -15,7 +15,6 @@ ansitok = "0.3"
 toml = { workspace = true }
 thiserror = { workspace = true }
 crossbeam-channel = "0.5"
-ringbuffer = "0.15"
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -2,6 +2,7 @@
 
 use maxcom_core::filter::FilterRule;
 use maxcom_core::framing::TimestampMode;
+use maxcom_engine::logcapture::LogFmt;
 use maxcom_engine::session::{
     ConnPhase, ConnState, IoDir, LogEntryDto, LogOptions, SendPayload, SessionEvents,
     SessionManager,
@@ -9,6 +10,7 @@ use maxcom_engine::session::{
 use maxcom_engine::transport::ConnConfig;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,7 +40,7 @@ fn spawn_echo_server() -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut s = stream;
-            let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+            // 用客户端关闭连接作为结束信号。等日志回调或切换过滤规则时也要保持连接。
             loop {
                 let mut buf = [0u8; 1024];
                 match s.read(&mut buf) {
@@ -347,6 +349,87 @@ fn plot_format_set_after_connect_parses_frames() {
     assert_eq!(snap.channel_count, 2, "ASCII 自动通道应锁定为 2 列");
 }
 
+fn text(s: &str) -> SendPayload {
+    SendPayload {
+        text: Some(s.into()),
+        hex: None,
+        newline: "none".into(),
+        echo: false,
+    }
+}
+
+/// 掉线重连、前端重发同一格式，都不该清空波形；用户设的缓冲容量也要保住
+#[test]
+fn plot_survives_reconnect_and_format_resend() {
+    use maxcom_core::plot::format::{ByteOrder, DType, DataFormat};
+    let fmt = DataFormat::SimpleBinary {
+        channel_count: 1,
+        dtype: DType::U8,
+        byte_order: ByteOrder::Little,
+    };
+    let port = spawn_drop_after_echo_server();
+    let mgr = SessionManager::new(Arc::new(Recorder::default()));
+    mgr.set_plot_buffer(5000);
+    mgr.set_plot_format(fmt.clone());
+    mgr.set_auto_reconnect(true);
+    mgr.connect(tcp_cfg(port)).expect("connect");
+    mgr.send(&text("abc")).expect("send");
+    assert!(wait_until(
+        || mgr.plot_snapshot(100).total_points == 3,
+        Duration::from_secs(3)
+    ));
+    // 服务端回显一次就断开 → 自动重连后继续累加
+    assert!(
+        wait_until(
+            || mgr.send(&text("de")).is_ok() && mgr.plot_snapshot(100).total_points >= 5,
+            Duration::from_secs(8)
+        ),
+        "重连后波形应接续 total={}",
+        mgr.plot_snapshot(100).total_points
+    );
+    mgr.set_plot_format(fmt);
+    let v = mgr.plot_view(&Default::default());
+    assert!(v.head >= 5);
+    assert_eq!(v.capacity, 5000);
+}
+
+/// 分包：一组分多次到达，收齐前不得出现半组；导出为全分辨率
+#[test]
+fn plot_package_is_atomic_and_exports_full_resolution() {
+    use maxcom_core::plot::buffer::PlotCsvQuery;
+    let port = spawn_echo_server();
+    let mgr = SessionManager::new(Arc::new(Recorder::default()));
+    mgr.set_plot_format(maxcom_core::plot::format::DataFormat::AsciiDelimited {
+        delimiter: String::new(),
+        filter_prefix: None,
+        split: maxcom_core::plot::format::AsciiSplit::Package,
+        channel_count: 0,
+    });
+    mgr.connect(tcp_cfg(port)).expect("connect");
+    let line: Vec<String> = (0..4096).map(|i| format!("{}.5", i % 97)).collect();
+    let line = format!("FFT:{}\n", line.join(","));
+    for part in line.as_bytes().chunks(3000) {
+        mgr.send(&text(std::str::from_utf8(part).unwrap()))
+            .expect("send");
+        let n = mgr.plot_snapshot(100).total_points;
+        assert!(n == 0 || n == 4096, "出现半组数据 n={n}");
+    }
+    assert!(wait_until(
+        || mgr.plot_snapshot(100).total_points == 4096,
+        Duration::from_secs(3)
+    ));
+    let snap = mgr.plot_snapshot(100);
+    assert_eq!(snap.channel_names, vec!["FFT"]);
+    let path = std::env::temp_dir().join(format!("maxcom_plot_{port}.csv"));
+    let rows = mgr
+        .plot_export_csv(path.to_str().unwrap(), &PlotCsvQuery::default())
+        .expect("csv");
+    let csv = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(rows, 4096);
+    assert_eq!(csv.lines().count(), 4097);
+}
+
 // ── 自动重连 / 捕获 ──
 
 /// 每个连接只回显一条消息就断开（触发客户端 EOF），但持续接受新连接
@@ -462,7 +545,7 @@ fn capture_roundtrip_to_file() {
     let mgr = SessionManager::new(rec);
     mgr.connect(tcp_cfg(port)).unwrap();
 
-    mgr.start_capture();
+    mgr.start_capture().unwrap();
     mgr.send(&SendPayload {
         text: Some("capture-me".into()),
         hex: None,
@@ -493,7 +576,7 @@ fn capture_streams_large_payload_beyond_chunk() {
     let mgr = SessionManager::new(rec);
     mgr.connect(tcp_cfg(port)).unwrap();
 
-    mgr.start_capture();
+    mgr.start_capture().unwrap();
     let big = "x".repeat(200_000);
     mgr.send(&SendPayload {
         text: Some(big.clone()),
@@ -527,7 +610,7 @@ fn capture_cancel_discards_temp_and_stops() {
     let mgr = SessionManager::new(rec);
     mgr.connect(tcp_cfg(port)).unwrap();
 
-    mgr.start_capture();
+    mgr.start_capture().unwrap();
     assert!(mgr.capture_state().0);
     mgr.send(&SendPayload {
         text: Some("x".into()),
@@ -1080,7 +1163,10 @@ fn dropped_link_without_reconnect_reaps_session() {
         wait_until(|| !mgr.is_connected(), Duration::from_secs(3)),
         "掉线后 active 残留（会误报「已有活动连接」）"
     );
-    assert_eq!(mgr.conn_state().phase, ConnPhase::Disconnected);
+    // 会话已回收，但主动查询与事件说法一致：失败，且带着原因
+    let st = mgr.conn_state();
+    assert_eq!(st.phase, ConnPhase::Failed);
+    assert!(st.error.is_some_and(|e| !e.is_empty()));
 
     // 单连接锁已释放：插回设备后可直接连接，无需先点一次「连接」看报错
     let port2 = spawn_echo_server();
@@ -1418,4 +1504,133 @@ fn mixed_gbk_then_utf8_lines_survive_mid_character_cuts() {
         "UTF-8 行不得被误解码: {text:?}"
     );
     mgr.disconnect();
+}
+
+/// 界面跟不上时的事件出口：每批都慢
+#[derive(Default)]
+struct Slow(Recorder);
+
+impl SessionEvents for Slow {
+    fn raw(&self, _: &[u8]) {}
+    fn entries(&self, es: &[LogEntryDto]) {
+        std::thread::sleep(Duration::from_millis(20));
+        self.0.entries(es);
+    }
+    fn state(&self, s: &ConnState) {
+        self.0.state(s);
+    }
+}
+
+fn flood_line(n: usize) -> String {
+    format!("line {n:>120}\n")
+}
+
+/// 有客户端连上就全速发 `line 0`、`line 1`……，发够 `count` 行为止；返回已发出的行数
+fn spawn_flood_server(count: usize) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let sent_s = sent.clone();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        for from in (0..count).step_by(500) {
+            let block: String = (from..from + 500).map(flood_line).collect();
+            if s.write_all(block.as_bytes()).is_err() {
+                return;
+            }
+            sent_s.store(from + 500, Ordering::Relaxed);
+        }
+        std::thread::sleep(Duration::from_secs(60)); // 不主动断开
+    });
+    (port, sent)
+}
+
+/// 数据来得比处理快：一行不丢，日志捕获与收发区一致
+#[test]
+fn a_flood_reaches_the_log_and_the_capture_completely() {
+    const LINES: usize = 100_000;
+    let (port, sent) = spawn_flood_server(LINES);
+    let ev = Arc::new(Slow::default());
+    let mgr = SessionManager::new(ev.clone());
+    mgr.start_capture().unwrap();
+    mgr.start_log_capture(LogFmt::None, false).unwrap();
+    assert!(mgr.start_log_capture(LogFmt::None, false).is_err());
+    mgr.connect(tcp_cfg(port)).unwrap();
+
+    // 对端停顿时，行会分两次给出
+    let got = || {
+        let entries = ev.0.entries.lock().unwrap();
+        entries.iter().filter(|e| !e.partial).count()
+    };
+    let mut most = 0;
+    let start = Instant::now();
+    while got() < LINES && start.elapsed() < Duration::from_secs(120) {
+        most = most.max(sent.load(Ordering::Relaxed).saturating_sub(got()));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(got(), LINES);
+    println!("最多积压 {most} 行，用时 {:?}", start.elapsed());
+
+    let want: String = (0..LINES).map(flood_line).collect();
+    let out = std::env::temp_dir().join(format!("maxcom-flood-{}.log", std::process::id()));
+    let path = out.to_str().unwrap();
+    assert!(mgr.save_log_capture("/no/such/dir/x.log").is_err());
+    assert_eq!(mgr.log_capture_state(), (true, LINES as u64, 0));
+    assert_eq!(mgr.save_log_capture(path).unwrap(), want.len() as u64);
+    assert!(std::fs::read_to_string(path).unwrap() == want);
+    assert_eq!(mgr.log_capture_state(), (false, 0, 0));
+    assert_eq!(mgr.save_capture(path).unwrap(), want.len() as u64);
+    assert!(std::fs::read_to_string(path).unwrap() == want);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(mgr.stats().rx_bytes, want.len() as u64);
+}
+
+#[test]
+fn disconnecting_does_not_wait_for_a_flood_to_drain() {
+    let (port, _) = spawn_flood_server(usize::MAX / 1000);
+    let mgr = SessionManager::new(Arc::new(Slow::default()));
+    mgr.connect(tcp_cfg(port)).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let start = Instant::now();
+    mgr.disconnect();
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// 掉线重连：捕获继续，上一条链路的半行不与新链路的第一行粘在一起
+#[test]
+fn log_capture_continues_across_a_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for text in ["one\nha", "two\n"] {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(text.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let rec = Arc::new(Recorder::default());
+    let mgr = SessionManager::new(rec.clone());
+    mgr.set_reconnect_delay_ms(100);
+    mgr.set_auto_reconnect(true);
+    mgr.start_log_capture(LogFmt::None, false).unwrap();
+    mgr.connect(tcp_cfg(port)).unwrap();
+    let lines = || mgr.log_capture_state().1;
+    assert!(
+        wait_until(|| lines() == 3, Duration::from_secs(10)),
+        "{}",
+        lines()
+    );
+    let out = std::env::temp_dir().join(format!("maxcom-relink-{}.log", std::process::id()));
+    mgr.save_log_capture(out.to_str().unwrap()).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "one\nha\ntwo\n");
+    std::fs::remove_file(out).unwrap();
+
+    mgr.start_log_capture(LogFmt::None, false).unwrap();
+    mgr.cancel_log_capture();
+    assert!(mgr.save_log_capture("x").is_err());
 }

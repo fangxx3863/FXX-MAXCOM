@@ -1,18 +1,42 @@
-// 绘图页：uPlot 波形（分开子图 / 单图叠加多色图例）+ 垂直柱状表（Bar Process）。
-// 显示模式（波形/柱状/同屏）与布局可切换；Y 轴支持自动缩放与位宽预设；
-// 每通道可调 颜色 / 显隐 / 增益 / 偏移。数据来自 Rust 引擎快照轮询。
+// 绘图页：uPlot 波形（纵向子图 / 单图叠加）+ 垂直柱状表。
+//
+// 两种数据模式（由引擎的格式配置决定）：
+//   逐点 —— 每行追加一个点，波形随时间滚动；看历史时冻结一份快照，后台继续采集
+//   分包 —— 每行是一整组数据（FFT、一段 ADC 采样…），新组整体替换；缩放范围跨刷新保持
+//
+// 数据由本页主动拉取：视口变化即取对应窗口，引擎按像素预算抽稀，本页不留全量数据。
+// 视口数学在 plotview.ts，手势在 plotinteract.ts，这里只做编排与渲染。
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import type { PlotSnapshotDto } from "../types";
-import { pickSavePath, saveTextFile } from "../api";
+import "../plot.css";
+import type { ChannelMetrics, PlotCsvQuery, PlotViewDto, PlotViewQuery } from "../types";
+import { pickSavePath } from "../api";
+import { icon } from "../icons";
 import { t } from "../i18n";
+import { attachAxisGestures, attachPlotGestures, wheelFactor } from "../plotinteract";
+import {
+  autoRange, finiteRange, fmtTicks, fmtVal, fmtX, isIndexAxis, panRange, RateMeter, toX, Viewport, X_INDEX, zoomRange,
+  type XAxisCfg, type YRange,
+} from "../plotview";
+import { composePng, downloadBlob, getChartStyle, PAPER_CANVAS } from "./plotexport";
+import { cssVar } from "../cssvar";
 
 export const CH_COLORS = ["#4da3ff", "#33cc70", "#ffb340", "#ff5544", "#c792ea", "#33d1d1", "#f7a8b8", "#a3e635"];
 
 export type ViewMode = "waveform" | "bars" | "both";
 export type PlotLayout = "subplots" | "overlay";
 
-/** Y 轴范围预设（key 与 main.ts 下拉 value 一致；null = 自动缩放） */
+/** 绘图页用到的后端能力（SessionApi 的子集，便于测试替身） */
+export interface PlotApi {
+  plotView(q: PlotViewQuery): Promise<PlotViewDto>;
+  plotHold(on: boolean): Promise<void>;
+  plotClear(): Promise<void>;
+  plotSkipByte(): Promise<void>;
+  /** 返回行数；浏览器演示模式下 path 为 null，返回 CSV 文本 */
+  plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
+}
+
+/** Y 轴范围预设（key 与下拉 value 一致；null = 自动缩放） */
 export const Y_PRESETS: Record<string, [number, number] | null> = {
   auto: null,
   s8: [-128, 127],
@@ -26,11 +50,16 @@ export const Y_PRESETS: Record<string, [number, number] | null> = {
   pm1000: [-1000, 1000],
 };
 
-interface ChState {
+/** 通道显示设置。按通道名记忆：设备换了打印顺序，颜色与增益仍跟着同名信号走 */
+export interface ChState {
   visible: boolean;
   gain: number;
   offset: number;
   color: string;
+  /** 用户改的名字，空 = 用设备给的 */
+  alias: string;
+  /** 叠加图里用右侧 Y 轴（转速与电流同图时量级差太多） */
+  right: boolean;
 }
 
 interface Meter {
@@ -40,609 +69,1082 @@ interface Meter {
   val: HTMLElement;
   loEl: HTMLElement;
   hiEl: HTMLElement;
-  lo: number;
-  hi: number;
-  init: boolean;
+  range: YRange | null;
 }
 
-function cssVar(name: string): string {
-  // plot-test 在纯 Node 环境运行，没有 getComputedStyle；此时回退默认暗色。
-  if (typeof getComputedStyle !== "function") return "";
-  try {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "";
-  } catch {
-    return "";
-  }
+type YKey = "y" | "y2";
+
+/** 一张图：叠加模式承载全部通道，子图模式各一个 */
+interface Chart {
+  u: uPlot;
+  cell: HTMLElement;
+  body: HTMLElement;
+  tag: HTMLElement | null;
+  channels: number[];
+  auto: Record<YKey, YRange | null>;
+  manual: Record<YKey, YRange | null>;
+  detach: (() => void)[];
 }
 
-/** 绘图坐标轴/网格颜色跟随当前主题（浅色下网格必须浅，不能沿用深色 #23272f） */
-function plotAxes(): uPlot.Axis[] {
-  const grid = cssVar("--border") || "#2c313a";
-  const stroke = cssVar("--fg-dim") || "#8b919c";
-  return [
-    { stroke, grid: { stroke: grid }, space: 60 },
-    { stroke, grid: { stroke: grid }, space: 24 },
-  ];
+/** 测量光标 A / B 的位置（绝对样本序号，数据滚动时跟着样本走） */
+interface Marks {
+  a: number;
+  b: number;
 }
 
-/** 图表导出样式：theme=跟随主题；paper=论文风格（白底仿 LaTeX） */
-export type ChartStyle = "theme" | "paper";
-
-interface ExportPalette {
-  bg: string;
-  track: string;
-  border: string;
-  fg: string;
-  dim: string;
-  fontTitle: string;
-  fontLabel: string;
-  fontMono: string;
-}
-
-const FONT_SANS_TITLE = '700 13px "Segoe UI", "Microsoft YaHei", sans-serif';
-const FONT_SANS_LABEL = '12px "Segoe UI", "Microsoft YaHei", sans-serif';
-const FONT_SANS_MONO = '600 12px Consolas, "Cascadia Mono", monospace';
-const FONT_SERIF_TITLE = '700 13px "Times New Roman", "Cambria Math", Georgia, serif';
-const FONT_SERIF_LABEL = '12px "Times New Roman", Georgia, serif';
-const FONT_SERIF_MONO = '600 12px "Times New Roman", "Cambria Math", Georgia, serif';
-
-function getChartStyle(): ChartStyle {
-  try {
-    const raw = localStorage.getItem("maxcom.settings");
-    if (raw) {
-      const st = JSON.parse(raw) as { chartStyle?: ChartStyle };
-      if (st.chartStyle === "paper") return "paper";
-    }
-  } catch {
-    /* ignore */
-  }
-  return "theme";
-}
-
-/** 导出图像色板：跟随主题（读当前 CSS 变量）或论文风格（白底灰字衬线） */
-function getExportPalette(style: ChartStyle = getChartStyle()): ExportPalette {
-  if (style === "paper") {
-    return {
-      bg: "#ffffff",
-      track: "#f2f2f2",
-      border: "#c9c9c9",
-      fg: "#000000",
-      dim: "#555555",
-      fontTitle: FONT_SERIF_TITLE,
-      fontLabel: FONT_SERIF_LABEL,
-      fontMono: FONT_SERIF_MONO,
-    };
-  }
-  return {
-    bg: cssVar("--bg2") || "#1b1e24",
-    track: cssVar("--bg3") || "#23272f",
-    border: cssVar("--border") || "#2c313a",
-    fg: cssVar("--fg") || "#dce0e8",
-    dim: cssVar("--fg-dim") || "#8b919c",
-    fontTitle: FONT_SANS_TITLE,
-    fontLabel: FONT_SANS_LABEL,
-    fontMono: FONT_SANS_MONO,
-  };
-}
-
-function hexToRgb(hex: string): [number, number, number] | null {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return null;
-  const v = parseInt(m[1], 16);
-  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-}
-
-/**
- * paper 模式专用：uPlot 画布会把主题的 --border 颜色烘焙进网格，白底上显得太深。
- * 这里把落在「网格色 → 白」混合线上的像素（即网格线及其抗锯齿边缘）重映射成浅灰，
- * 轴刻度文字/彩色曲线不在该混合线上，不受影响。
- */
-function lightenGridForPaper(ctx: CanvasRenderingContext2D, w: number, h: number, srcHex: string): void {
-  const A = hexToRgb(srcHex);
-  if (!A) return;
-  const B: [number, number, number] = [255, 255, 255]; // 纸底
-  const D: [number, number, number] = hexToRgb("#d9d9d9")!; // 论文浅灰网格
-  const ab: [number, number, number] = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
-  const len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2] || 1;
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const r = d[i], g = d[i + 1], b = d[i + 2];
-    // 投影到 A→B：t = 点积/长度²
-    let t = ((r - A[0]) * ab[0] + (g - A[1]) * ab[1] + (b - A[2]) * ab[2]) / len2;
-    if (t < 0) t = 0; else if (t > 1) t = 1;
-    // 到 A→B 线的垂直距离
-    const qx = A[0] + t * ab[0], qy = A[1] + t * ab[1], qz = A[2] + t * ab[2];
-    const dist = Math.hypot(r - qx, g - qy, b - qz);
-    if (dist < 5) {
-      // 在网格混合线上：按 t 在「D→白」间插值，得到浅灰网格
-      d[i] = D[0] + t * (B[0] - D[0]);
-      d[i + 1] = D[1] + t * (B[1] - D[1]);
-      d[i + 2] = D[2] + t * (B[2] - D[2]);
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-}
-
-/** 子图最小列宽（与 styles.css 中 grid 回退值保持一致） */
+/** 子图数不超过它时纵向堆叠共用时间轴；更多则排成网格 */
+const STACK_MAX = 6;
+/** 网格布局的最小列宽 */
 const PLOT_MIN_COL = 340;
-/** uPlot 标题(.u-title)实测高度：title 渲染在 canvas 之外，不占 opts.height */
-const U_TITLE_H = 28;
-/** uPlot 图例(.legend)估算高度：同样在画布之外（叠加布局用，实际以溢出实测闭环为准） */
-const U_LEGEND_H = 26;
-/** 多通道上下滚动时每个波形的最小高度，避免行高被压没导致显示异常 */
-const MIN_PLOT_H = 180;
+/** 每个波形的最小高度：放不下就让容器滚动，不把波形压扁 */
+const MIN_PLOT_H = 120;
+/** Y 轴固定宽度：堆叠的子图左缘才能对齐 */
+const Y_AXIS_W = 58;
+/** 能放心发给前端的每通道点数上下限 */
+const POINTS_MIN = 400;
+/** 通道不多时至少取这么多点：默认窗口（2000）内就是原始样本，悬停读数才准 */
+const POINTS_RAW = 2400;
+const POINTS_MAX = 8000;
 
-function fmtNum(v: number): string {
-  const a = Math.abs(v);
-  if (a >= 1000) return v.toFixed(0);
-  if (a >= 10) return v.toFixed(1);
-  return v.toFixed(2);
+/** 横轴刻度间隔候选；按样本序号显示时只用整数 */
+const X_INCRS = Array.from({ length: 27 }, (_, k) => [1, 2, 5].map((m) => m * 10 ** (k - 12))).flat();
+const X_INCRS_INT = X_INCRS.filter((v) => v >= 1);
+
+let syncSeq = 0;
+
+export function defaultChState(i: number): ChState {
+  return { visible: true, gain: 1, offset: 0, color: CH_COLORS[i % CH_COLORS.length], alias: "", right: false };
 }
 
 export class PlotPage {
+  /** 视口（测试与控件只读访问） */
+  readonly view = new Viewport();
+
   private holder: HTMLElement;
   private barsEl: HTMLElement;
   private chbar: HTMLElement;
   private info: HTMLElement;
+  private liveBtn: HTMLButtonElement;
+  private empty: HTMLElement;
+  private measureEl: HTMLElement;
 
-  private plots: uPlot[] = [];
-  private cells: HTMLElement[] = [];
-  private overlay: uPlot | null = null;
+  private charts: Chart[] = [];
   private meters: Meter[] = [];
   private sideBars = false;
-  private chState: ChState[] = [];
-  /** ASCII 表头智能识别的通道名（空 → 回退 CHn） */
-  private names: string[] = [];
+  private sync = uPlot.sync(`plot-${++syncSeq}`);
+  private pal = { grid: "", axis: "", fg: "" };
 
-  private yRange: [number, number] | null = null;
+  private ch: ChState[] = [];
+  /** 按名字保存的通道设置（随标签页持久化） */
+  /** 键来自设备：无原型对象，名字叫 constructor / __proto__ 也只是普通键 */
+  private chMap: Record<string, ChState> = Object.create(null);
+  /** 手动量程按图的身份保存，隐藏别的通道、切换显示方式都不影响 */
+  private manual = new Map<string, Chart["manual"]>();
+  /** 实际 Y 轴宽度：刻度文字放不下时加宽，所有图一起变，左缘保持对齐 */
+  private axisW = Y_AXIS_W;
+  /** 测量光标处的原始样本：图上可能已抽稀，光标也可能在可见范围之外 */
+  private markVals = new Map<number, { rev: string; vals: (number | null)[] }>();
+  private markBusy = new Set<number>();
+  private expanded = new Set<string>();
+
+  private yPreset: YRange | null = null;
   private viewMode: ViewMode = "waveform";
   private layout: PlotLayout = "subplots";
+  private xCfg: XAxisCfg = X_INDEX;
+  private marks: Marks | null = null;
 
-  private lastTotal = -1;
-  private lastSnap: PlotSnapshotDto | null = null;
+  private dto: PlotViewDto | null = null;
+  private held = false;
+  private holdChain: Promise<unknown> = Promise.resolve();
+  private lastKey = "";
+  private busy = false;
+  private dirty = false;
+  private structure = "";
+  private rate = new RateMeter();
+  /** 视口 / 冻结 / 模式变化时通知控件条（窗口下拉、冻结按钮、分包开关） */
+  onViewChange: (() => void) | null = null;
+  /** 点击信息栏的速率提示：采用为采样率 */
+  onAdoptRate: ((hz: number) => void) | null = null;
+  /** 解析预览 / 错误计数更新 */
+  onStatus: ((d: PlotViewDto) => void) | null = null;
+  /** 需要告诉用户的事（导出失败等） */
+  onNotice: ((msg: string, isError: boolean) => void) | null = null;
+  private cleanup: (() => void)[] = [];
 
-  constructor(holder: HTMLElement, controls: HTMLElement, chbar: HTMLElement) {
-    this.holder = holder;
-    // 多标签页下 #plot-bars 每个会话一份，必须从当前 holder 的父节作用域内取，
-    // 不能全局 querySelector（否则第一张/未挂载时会拿到 null 或别人的 bars）。
-    this.barsEl = holder.parentElement!.querySelector<HTMLElement>("#plot-bars")!;
-    this.chbar = chbar;
-    this.info = controls.querySelector<HTMLElement>("#plot-info")!;
+  constructor(
+    private root: HTMLElement,
+    private api: PlotApi,
+  ) {
+    const q = <T extends HTMLElement>(s: string) => root.querySelector<T>(s)!;
+    this.holder = q("#plot-holder");
+    this.barsEl = q("#plot-bars");
+    this.chbar = q("#plot-chbar");
+    this.info = q("#plot-info");
+    this.liveBtn = q<HTMLButtonElement>("#plot-live");
+    this.empty = q("#plot-empty");
+    this.measureEl = q("#plot-measure");
 
-    // 窗口/容器尺寸变化 → 重建图（防抖 150ms）
-    let t: number | null = null;
-    const ro = new ResizeObserver(() => {
-      if (t !== null) window.clearTimeout(t);
-      t = window.setTimeout(() => {
-        t = null;
-        if (this.viewMode !== "bars" && (this.plots.length || this.overlay)) this.rebuildAll(this.lastSnap!);
-      }, 150);
+    this.refreshPalette();
+    // 主题切换只换颜色，不必重建图
+    const themeOb = new MutationObserver(() => {
+      this.refreshPalette();
+      for (const c of this.charts) c.u.redraw(false);
     });
-    ro.observe(holder);
+    themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-    // 通道条事件委托（input: 颜色/增益/偏移实时；change: 显隐）
+    const ro = new ResizeObserver(() => this.fitCharts());
+    ro.observe(this.holder);
+
     this.chbar.addEventListener("input", (e) => this.onChInput(e));
     this.chbar.addEventListener("change", (e) => this.onChInput(e));
+    this.chbar.addEventListener("click", (e) => this.onChClick(e));
+    this.liveBtn.addEventListener("click", () => this.resume());
+    const onKey = (e: KeyboardEvent) => this.onKey(e);
+    window.addEventListener("keydown", onKey);
+    this.cleanup.push(() => window.removeEventListener("keydown", onKey), () => themeOb.disconnect(), () => ro.disconnect());
+    // 切换语言会重载页面而引擎侧会话还在：上一个页面留下的冻结在这里解除
+    this.holdChain = this.api.plotHold(false).catch(() => {});
   }
 
-  // ── 外部配置入口（main.ts 下拉调用）──
+  /** 关闭标签页：全局监听与画布不释放，整页 DOM 都会被它们留住 */
+  destroy() {
+    for (const f of this.cleanup.splice(0)) f();
+    this.dropCharts();
+    this.dto = null;
+  }
+
+  private dropCharts() {
+    for (const c of this.charts) {
+      for (const d of c.detach) d();
+      this.sync.unsub(c.u);
+      c.u.destroy();
+    }
+    this.charts = [];
+  }
+
+  private resetY(manual: boolean) {
+    for (const c of this.charts) c.auto = { y: null, y2: null };
+    if (!manual) return;
+    this.manual.clear();
+    for (const c of this.charts) c.manual = this.manualOf(c.channels);
+  }
+
+  private manualOf(channels: number[]): Chart["manual"] {
+    const k = this.layout === "overlay" ? "overlay" : `ch:${this.keyOf(channels[0])}`;
+    let m = this.manual.get(k);
+    if (!m) this.manual.set(k, (m = { y: null, y2: null }));
+    return m;
+  }
+
+  // ── 外部配置入口（plotcontrols.ts 调用）──
 
   setViewMode(m: ViewMode) {
     this.viewMode = m;
-    this.rebuildAll(this.lastSnap);
+    this.rebuild();
   }
 
   setLayout(l: PlotLayout) {
     this.layout = l;
-    this.rebuildAll(this.lastSnap);
+    this.rebuild();
   }
 
   setYRange(key: string) {
-    this.yRange = Y_PRESETS[key] ?? null;
-    this.rebuildAll(this.lastSnap);
+    this.setYFixed(Y_PRESETS[key] ?? null);
   }
 
-  /** 切到绘图页时调用：页面隐藏期间 holder 无尺寸，显示后按真实容器重建 */
+  setYRangeCustom(lo: number, hi: number) {
+    if (Number.isFinite(lo) && Number.isFinite(hi) && lo < hi) this.setYFixed([lo, hi]);
+  }
+
+  private setYFixed(r: YRange | null) {
+    this.yPreset = r;
+    this.resetY(true);
+    this.viewMoved(false);
+  }
+
+  setXAxis(cfg: XAxisCfg) {
+    this.xCfg = cfg;
+    this.render();
+    // 只改单位时坐标范围没变，uPlot 会沿用旧的刻度文字与边距
+    for (const c of this.charts) c.u.redraw(false, true);
+  }
+
+  /** 逐点跟随时显示的样本数，0 = 全部 */
+  setSpan(n: number) {
+    this.view.span = Math.max(0, Math.floor(n) || 0);
+    if (this.held) this.resumeWithSpan();
+    else this.viewMoved(true);
+  }
+
+  private resumeWithSpan() {
+    this.view.follow = true;
+    this.setHeld(false);
+    this.viewMoved(true);
+  }
+
+  get isHeld(): boolean {
+    return this.held;
+  }
+
+  /** 回归脚本读取的内部状态 */
+  debugState() {
+    const c = this.charts[0];
+    return {
+      x: this.view.x,
+      follow: this.view.follow,
+      span: this.view.span,
+      held: this.held,
+      package: this.view.package,
+      charts: this.charts.length,
+      scaleX: c ? [c.u.scales.x.min, c.u.scales.x.max] : null,
+      scaleY: this.charts.map((k) => [k.u.scales.y.min, k.u.scales.y.max]),
+      points: this.dto?.series[0]?.length ?? 0,
+      bucket: this.dto?.bucket ?? 0,
+      head: this.dto?.head ?? 0,
+      marks: this.marks ? { ...this.marks } : null,
+      measuring: this.measuring,
+    };
+  }
+
+  /** 切到绘图页时调用：隐藏期间量不到尺寸，显示后按真实容器贴合 */
   onShow() {
+    // 焦点留在侧栏按钮上时快捷键不起作用，空格还会再按一次侧栏
+    const el = document.activeElement;
+    if (el instanceof HTMLButtonElement && !this.root.contains(el)) el.blur();
     requestAnimationFrame(() => {
-      if (this.lastSnap) this.rebuildAll(this.lastSnap);
+      if (!this.charts.length) this.rebuild();
+      this.fitCharts();
+      void this.tick();
     });
   }
 
-  // ── 快照轮询（main.ts 每 ~50ms 调用）──
+  // ── 冻结 / 实时 ──
 
-  private labelFor(ch: number): string {
-    return this.names[ch] || `CH${ch + 1}`;
+  private setHeld(on: boolean) {
+    if (this.held === on) return;
+    this.held = on;
+    // 连续快速切换时必须按点击顺序落到后端，否则界面与引擎状态相反
+    this.holdChain = this.holdChain.then(() => this.api.plotHold(on)).catch(() => {});
+    this.onViewChange?.();
   }
 
-  update(snap: PlotSnapshotDto) {
-    this.lastSnap = snap;
-    const n = Math.max(1, snap.channel_count);
-    this.ensureChStates(n);
-    // 表头名变化（首条表头行被识别）→ 重建图与通道条
-    const namesChanged =
-      (snap.channel_names ?? []).join("\u{1}") !== this.names.join("\u{1}");
-    this.names = snap.channel_names ?? [];
-    const needWave = this.viewMode !== "bars";
-    const needBars = this.viewMode !== "waveform";
-    const waveOk =
-      !needWave ||
-      (this.layout === "overlay"
-        ? !!this.overlay && this.overlay.series.length - 1 === n
-        : this.plots.length === n && this.plots.length > 0);
-    const barsOk = !needBars || this.meters.length === n;
-    if (!waveOk || !barsOk || namesChanged || snap.total_points < this.lastTotal) {
-      this.lastTotal = snap.total_points;
-      this.rebuildAll(snap);
+  toggleHold() {
+    if (this.held) {
+      this.resume();
       return;
     }
-    this.lastTotal = snap.total_points;
-    this.syncSizes();
-    if (needWave) this.updateWave(snap);
-    if (needBars) this.updateBars(snap);
-    this.info.textContent = t("plot.totalPoints", { n: snap.total_points });
+    if (!this.view.package) this.view.hold();
+    this.setHeld(true);
+    this.viewMoved(false);
   }
 
-  // ── 重建 ──
-
-  private rebuildAll(snap: PlotSnapshotDto | null) {
-    if (!snap) return;
-    for (const p of this.plots) p.destroy();
-    this.plots = [];
-    this.cells = [];
-    if (this.overlay) {
-      this.overlay.destroy();
-      this.overlay = null;
-    }
-    this.meters = [];
-    this.holder.replaceChildren();
-    this.barsEl.replaceChildren();
-    this.chbar.replaceChildren();
-    const n = Math.max(1, snap.channel_count);
-    this.ensureChStates(n);
-    this.buildChBar();
-    // 同屏 + 子图 + 通道数不多时，柱状表直接放到对应波形右侧；
-    // 超多通道仍走顶部独立条，避免挤在一起。
-    this.sideBars = this.viewMode === "both" && this.layout === "subplots" && n >= 1 && n <= 6;
-    this.syncVisibility();
-    // 先建波形（拿到格子），再把柱状嵌到右侧；顶部独立条用于纯柱状/多通道。
-    if (this.viewMode !== "waveform" && !this.sideBars) this.buildBars(n);
-    if (this.viewMode !== "bars") this.buildWave(n);
-    if (this.sideBars) this.buildSideBars(n);
-    this.update(snap); // 立即灌一次数据
+  /** 回到实时；逐点模式沿用当前疏密继续滚动，分包模式缩放范围不变 */
+  resume() {
+    if (!this.view.package) this.view.resume();
+    this.setHeld(false);
+    this.viewMoved(true);
   }
 
-  private syncVisibility() {
-    this.barsEl.classList.toggle("hidden", this.viewMode === "waveform" || this.sideBars);
-    this.holder.classList.toggle("hidden", this.viewMode === "bars");
-    // 纯柱状模式：柱状区撑满剩余空间（同屏模式下保持固定行高）
-    this.barsEl.classList.toggle("full", this.viewMode === "bars" && !this.sideBars);
+  async clear() {
+    this.view.follow = true;
+    this.setHeld(false);
+    this.marks = null;
+    this.rate.reset();
+    await this.holdChain;
+    await this.api.plotClear().catch(() => {});
+    this.onViewChange?.();
+    void this.refresh();
   }
 
-  private buildWave(n: number) {
-    void this.holder.offsetHeight; // 强制同步布局：柱状区先占位，网格再分配
-    const overlay = this.layout === "overlay";
-    let cols = 1, rows = 1;
-    if (!overlay) {
-      // 列数显式计算并与 grid 定义严格一致；平衡启发式：减列不增行则减列（4 通道 → 2×2）
-      const availW = this.holder.clientWidth - 16;
-      cols = Math.max(1, Math.min(n, Math.floor((availW + 8) / (PLOT_MIN_COL + 8))));
-      while (cols > 1 && Math.ceil(n / (cols - 1)) <= Math.ceil(n / cols)) cols--;
-      rows = Math.ceil(n / cols);
-    }
-    // minmax(0,1fr)：轨道可压缩到内容以下，杜绝“内容撑大行 → 反馈溢出”的死循环
-    this.holder.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-    // 行高使用最小高度 + auto：通道多时容器可纵向滚动，但每个波形不会压扁
-    this.holder.style.gridTemplateRows = `repeat(${rows}, minmax(${MIN_PLOT_H}px, auto))`;
-
-    const mk = (ch: number): uPlot.Series => ({
-      label: this.labelFor(ch),
-      stroke: this.chState[ch]?.color ?? CH_COLORS[ch % CH_COLORS.length],
-      width: 1.4,
-      show: this.chState[ch]?.visible ?? true,
-      points: { show: false },
-    });
-    const scales = { x: { time: false }, ...(this.yRange ? { y: { range: this.yRange } } : {}) };
-
-    if (overlay) {
-      // 单图叠加：一个 uPlot 承载全部通道（series 数量在构造时固定），多色曲线 + 图例
-      const cell = document.createElement("div");
-      cell.className = "plot-cell";
-      cell.dataset.overlay = "1"; // 右键菜单识别：叠加图导出全通道
-      const body = document.createElement("div");
-      body.className = "plot-body";
-      cell.appendChild(body);
-      this.holder.appendChild(cell);
-      this.cells.push(cell);
-      const w = Math.max(220, cell.clientWidth - 10);
-      const h = Math.max(120, Math.floor(this.holder.clientHeight - 16) - 10 - U_LEGEND_H);
-      const series: uPlot.Series[] = [{}, ...Array.from({ length: n }, (_, ch) => mk(ch))];
-      this.overlay = new uPlot(
-        {
-          width: w,
-          height: h,
-          scales,
-          padding: [18, 14, 24, 10],
-          series,
-          axes: plotAxes(),
-          legend: { show: true },
-        },
-        undefined,
-        body,
-      );
-    } else {
-      // 分开子图：每通道一个 uPlot（带标题，图例隐藏）
-      const estH = Math.max(
-        MIN_PLOT_H,
-        Math.floor((this.holder.clientHeight - 16 - (rows - 1) * 8) / rows) - 10 - U_TITLE_H,
-      );
-      for (let ch = 0; ch < n; ch++) {
-        const cell = document.createElement("div");
-        cell.className = "plot-cell sub";
-        cell.classList.toggle("hidden", !(this.chState[ch]?.visible ?? true));
-        cell.dataset.ch = String(ch); // 右键菜单识别：子图导出单通道
-        const body = document.createElement("div");
-        body.className = "plot-body";
-        cell.appendChild(body);
-        this.holder.appendChild(cell);
-        this.cells.push(cell);
-        const w = Math.max(220, cell.clientWidth - 10);
-        this.plots.push(
-          new uPlot(
-            {
-              width: w,
-              height: estH,
-              title: this.labelFor(ch),
-              scales,
-              padding: [18, 14, 24, 10],
-              series: [{}, mk(ch)],
-              axes: plotAxes(),
-              legend: { show: false },
-            },
-            undefined,
-            body,
-          ),
-        );
-      }
-    }
-    // 布局稳定后差值精修：目标 = 格子内容高；实际 = uPlot 根高（含标题/图例）；差多少补多少
-    requestAnimationFrame(() => this.fitPlots());
+  /** 看全部：冻结时铺满冻结的那一段，实时则显示整个缓冲 */
+  fit() {
+    if (this.held && !this.view.package) this.view.showAll();
+    else this.view.reset();
+    this.resetY(true);
+    this.viewMoved(true);
   }
 
-  /** 自定义 Y 轴范围 */
-  setYRangeCustom(lo: number, hi: number) {
-    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi) return;
-    this.yRange = [lo, hi];
-    this.rebuildAll(this.lastSnap);
-  }
+  // ── 取数 ──
 
-  /** 按格子实测尺寸精修所有图（宽对齐 + 高度差值补偿，标题/图例真实高度无需常数） */
-  private fitPlots() {
-    const all = this.overlay ? [...this.plots, this.overlay] : [...this.plots];
-    for (const p of all) {
-      const host = p.root.parentElement as HTMLElement | null;
-      const cell = host?.closest(".plot-cell") as HTMLElement | null;
-      if (!cell || !cell.clientHeight) continue;
-      let targetW = Math.max(220, cell.clientWidth - 10);
-      const side = host?.querySelector<HTMLElement>(".bar-side");
-      if (side) {
-        // 右侧柱状表占用宽度后，波形区域要相应扣除
-        targetW = Math.max(220, cell.clientWidth - side.clientWidth - 6 - 10);
-      }
-      const inner = cell.clientHeight - 10; // 减 cell 上下 padding+border
-      const delta = inner - p.root.offsetHeight; // 正=画布偏小，负=偏大
-      const nextH = Math.max(80, p.height + delta);
-      if (Math.abs(delta) > 2 || Math.abs(p.width - targetW) > 3) {
-        p.setSize({ width: targetW, height: nextH });
-      }
-    }
-  }
-
-  /** 右键菜单：把子图（ch）或叠加图（null）合成为 PNG 写剪贴板，失败转下载 */
-  copyChartPng(ch: number | null) {
-    const cell =
-      ch === null
-        ? (this.cells.find((c) => c.dataset.overlay !== undefined) ?? null)
-        : (this.cells.find((c) => c.dataset.ch === String(ch)) ?? null);
-    if (!cell || !cell.clientWidth) return;
-    const shown =
-      ch === null
-        ? this.chState.filter((s) => s.visible).map((s, i) => ({ label: this.labelFor(i), color: s.color }))
-        : [{ label: this.labelFor(ch), color: this.chState[ch]?.color ?? CH_COLORS[0] }];
-    void composePng(cell, shown).then(async (blob) => {
-      if (!blob) return;
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      } catch {
-        downloadBlob(blob, `maxcom_chart_${Date.now()}.png`); // WebView 不允许写图像 → 落盘兜底
-      }
-    });
-  }
-
-  /** 右键菜单：导出 CSV。ch=null/undefined → 全部通道；数字 → 单通道 */
-  async exportCsv(ch?: number | null) {
-    const snap = this.lastSnap;
-    if (!snap || !snap.series.length) return;
-    const idx = ch === null || ch === undefined ? snap.series.map((_, i) => i) : [ch];
-    const cols = idx
-      .filter((i) => i < snap.series.length)
-      .map((i) => ({ name: this.labelFor(i), data: snap.series[i] }));
-    const csv = makeCsv(cols);
-    const name = `maxcom_plot_${Date.now()}.csv`;
+  /** 轮询入口（main.ts 定时调用）。上一次没回来就跳过，慢机器上不会越积越多 */
+  async tick(): Promise<void> {
+    // 不在绘图页时不取数：隐藏的画布量不到尺寸，画了也是白画；切回来由 onShow 补上
+    if (this.busy || this.root.classList.contains("hidden")) return;
+    this.busy = true;
     try {
-      const path = await pickSavePath(name);
-      if (path) {
-        await saveTextFile(path, csv);
-        return;
+      const q = this.view.query(this.maxPoints(), this.held);
+      const key = JSON.stringify(q);
+      if (this.dto && key === this.lastKey) q.since = [this.dto.epoch, this.dto.rev];
+      const dto = await this.api.plotView(q);
+      this.receive(dto, key);
+    } catch {
+      /* 会话未就绪：下个节拍再来 */
+    } finally {
+      this.busy = false;
+    }
+    if (this.dirty) {
+      this.dirty = false;
+      void this.tick();
+    }
+  }
+
+  /** 视口刚变：立刻取新窗口；若正有请求在途，等它回来马上补一次 */
+  private refresh() {
+    if (this.busy) this.dirty = true;
+    else void this.tick();
+  }
+
+  private maxPoints(): number {
+    const w = this.charts.find((c) => c.body.clientWidth)?.body.clientWidth ?? 1200;
+    return Math.max(this.ch.length <= 8 ? POINTS_RAW : POINTS_MIN, Math.min(POINTS_MAX, Math.round(w * 2)));
+  }
+
+  private receive(dto: PlotViewDto, key: string) {
+    if (dto.unchanged && this.dto) {
+      // 波形没变，但认不出的行不会改动波形：预览与原因仍要更新
+      const { errors, preview, config_error, pending } = dto;
+      Object.assign(this.dto, { errors, preview, config_error, pending });
+      this.onStatus?.(this.dto);
+      this.updateLive(pending);
+      this.updateInfo(this.dto, false);
+      this.updateEmpty(this.dto);
+      return;
+    }
+    this.onStatus?.(dto);
+    const fresh = !this.dto || dto.epoch !== this.dto.epoch || dto.package !== this.dto.package;
+    if (fresh) {
+      // 序号体系换了：旧视口、旧量程、旧光标都没有意义
+      this.view.package = dto.package;
+      this.view.follow = true;
+      this.setHeld(false);
+      this.marks = null;
+      this.markVals.clear();
+      this.rate.reset();
+      this.resetY(true);
+      this.onViewChange?.();
+    }
+    this.view.capacity = dto.capacity;
+    this.dto = dto;
+    this.lastKey = key;
+    this.view.setExtent({ first: dto.first, head: dto.head });
+    this.syncChannels(dto);
+    const s = this.structureKey(dto);
+    if (s !== this.structure) {
+      this.rebuild();
+    } else {
+      this.render();
+    }
+    this.updateLive(dto.pending);
+    this.updateInfo(dto, true);
+    this.updateEmpty(dto);
+  }
+
+  // ── 通道 ──
+
+  private keyOf(i: number): string {
+    return this.dto?.channels[i]?.name || `#${i + 1}`;
+  }
+
+  labelFor(i: number): string {
+    return this.ch[i]?.alias || this.dto?.channels[i]?.name || `CH${i + 1}`;
+  }
+
+  /** 名字 + 单位，用于图上标签与导出 */
+  private titleFor(i: number): string {
+    const unit = this.dto?.channels[i]?.unit;
+    return unit ? `${this.labelFor(i)} (${unit})` : this.labelFor(i);
+  }
+
+  private syncChannels(dto: PlotViewDto) {
+    const keys = dto.channels.map((c, i) => c.name || `#${i + 1}`);
+    const used = new Set(keys.map((k) => this.chMap[k]?.color));
+    this.ch = keys.map((k, i) => {
+      if (!this.chMap[k]) {
+        const st = defaultChState(i);
+        // 颜色跟着名字走，新名字要避开正在用的颜色，否则叠加时两条线分不清
+        if (used.has(st.color)) st.color = CH_COLORS.find((c) => !used.has(c)) ?? st.color;
+        used.add(st.color);
+        this.chMap[k] = st;
+      }
+      return this.chMap[k];
+    });
+  }
+
+  /** 决定要不要重建图：通道集合、单位、子图显隐、左右轴归属 */
+  private structureKey(dto: PlotViewDto): string {
+    const right = this.layout === "overlay" ? this.ch.map((c) => (c.right ? (c.visible ? 2 : 1) : 0)) : 0;
+    const vis = this.layout === "subplots" ? this.ch.map((c) => (c.visible ? 1 : 0)).join("") : "";
+    return JSON.stringify([dto.package, dto.channels.map((c) => [c.name, c.unit]), this.layout, this.viewMode, right, vis]);
+  }
+
+  channelSnapshot(): string {
+    return JSON.stringify(this.chMap);
+  }
+
+  restoreChannels(json: string) {
+    try {
+      const raw = JSON.parse(json) as Record<string, Partial<ChState>>;
+      let i = 0;
+      for (const [k, v] of Object.entries(raw)) {
+        const d = defaultChState(i++);
+        this.chMap[k] = {
+          visible: v.visible !== false,
+          gain: Number.isFinite(v.gain) && v.gain !== 0 ? v.gain! : 1,
+          offset: Number.isFinite(v.offset) ? v.offset! : 0,
+          color: /^#[0-9a-f]{6}$/i.test(v.color ?? "") ? v.color! : d.color,
+          alias: typeof v.alias === "string" ? v.alias.slice(0, 64) : "",
+          right: v.right === true,
+        };
       }
     } catch {
-      /* 对话框失败 → 转下载 */
-    }
-    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), name);
-  }
-
-  private makeMeter(st: { visible: boolean; color: string }, ch: number): HTMLElement {
-    const root = document.createElement("div");
-    root.className = "bar-meter";
-    root.classList.toggle("hidden", !(st?.visible ?? true));
-    root.innerHTML =
-      `<div class="bar-head"><i class="bar-swatch" style="background:${st.color}"></i>${this.labelFor(ch)}</div>` +
-      `<div class="bar-track"><div class="bar-fill" style="background:${st.color}"></div><span class="bar-val">--</span></div>` +
-      `<div class="bar-range"><span class="lo">--</span><span class="hi">--</span></div>`;
-    this.meters.push({
-      root,
-      swatch: root.querySelector<HTMLElement>(".bar-swatch")!,
-      fill: root.querySelector<HTMLElement>(".bar-fill")!,
-      val: root.querySelector<HTMLElement>(".bar-val")!,
-      loEl: root.querySelector<HTMLElement>(".lo")!,
-      hiEl: root.querySelector<HTMLElement>(".hi")!,
-      lo: 0,
-      hi: 1,
-      init: false,
-    });
-    return root;
-  }
-
-  private buildBars(n: number) {
-    for (let ch = 0; ch < n; ch++) {
-      this.barsEl.appendChild(this.makeMeter(this.chState[ch], ch));
+      /* 忽略坏数据 */
     }
   }
 
-  /** 同屏 + 子图：把每通道柱状表放到对应波形格子右侧 */
-  private buildSideBars(n: number) {
-    for (let ch = 0; ch < n; ch++) {
-      const cell = this.cells[ch];
-      if (!cell) continue;
-      cell.classList.add("side-bars");
-      const body = cell.querySelector<HTMLElement>(".plot-body");
-      if (!body) continue;
-      const side = document.createElement("div");
-      side.className = "bar-side";
-      side.appendChild(this.makeMeter(this.chState[ch], ch));
-      body.appendChild(side);
+  // ── 结构重建 ──
+
+  private rebuild() {
+    this.dropCharts();
+    this.meters = [];
+    this.axisW = Y_AXIS_W;
+    this.holder.replaceChildren();
+    this.barsEl.replaceChildren();
+    const dto = this.dto;
+    if (!dto) return;
+    this.structure = this.structureKey(dto);
+    this.root.querySelector("#plot-main")!.classList.toggle("overlay", this.layout === "overlay");
+    this.root.querySelector("#plot-main")!.classList.toggle("package", dto.package);
+    const n = dto.channels.length;
+    this.buildChPanel();
+    const shown = this.ch.map((_, i) => i).filter((i) => this.layout === "overlay" || this.ch[i].visible);
+    // 同屏 + 子图 + 通道不多：柱状表放在对应波形右侧；否则走顶部横条
+    this.sideBars = this.viewMode === "both" && this.layout === "subplots" && n <= STACK_MAX;
+    this.root.querySelector("#plot-main")!.classList.toggle("with-side-bars", this.sideBars);
+    this.barsEl.classList.toggle("hidden", this.viewMode === "waveform" || this.sideBars);
+    this.barsEl.classList.toggle("full", this.viewMode === "bars");
+    this.holder.classList.toggle("hidden", this.viewMode === "bars");
+    if (this.viewMode !== "waveform" && !this.sideBars) {
+      for (let i = 0; i < n; i++) this.barsEl.appendChild(this.makeMeter(i));
     }
-  }
-
-  // ── 数据更新 ──
-
-  /** 增益/偏移变换：v' = v*gain + offset（默认恒等时走零变换路径） */
-  private transform(data: number[], ch: number): Float64Array {
-    const st = this.chState[ch];
-    const gain = st?.gain ?? 1;
-    const off = st?.offset ?? 0;
-    const arr = new Float64Array(data.length);
-    if (gain === 1 && off === 0) {
-      for (let i = 0; i < data.length; i++) arr[i] = data[i];
-    } else {
-      for (let i = 0; i < data.length; i++) arr[i] = data[i] * gain + off;
-    }
-    return arr;
-  }
-
-  private updateWave(snap: PlotSnapshotDto) {
-    if (this.layout === "overlay" && this.overlay) {
-      const series = snap.series.map((d, ch) => this.transform(d, ch));
-      const L = series.length ? Math.min(...series.map((s) => s.length)) : 0;
-      const xs = new Float64Array(L);
-      for (let i = 0; i < L; i++) xs[i] = i;
-      this.overlay.setData([xs, ...series.map((s) => s.subarray(0, L))]);
-    } else {
-      for (let ch = 0; ch < this.plots.length && ch < snap.series.length; ch++) {
-        const d = this.transform(snap.series[ch], ch);
-        const xs = new Float64Array(d.length);
-        for (let i = 0; i < d.length; i++) xs[i] = i;
-        this.plots[ch].setData([xs, d]);
-      }
-    }
-  }
-
-  private updateBars(snap: PlotSnapshotDto) {
-    for (let ch = 0; ch < this.meters.length && ch < snap.series.length; ch++) {
-      const data = snap.series[ch];
-      if (!data.length) continue;
-      const m = this.meters[ch];
-      let mn = Infinity;
-      let mx = -Infinity;
-      for (const v of data) {
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
-      }
-      let pad = (mx - mn) * 0.08;
-      if (!(pad > 0)) pad = Math.max(Math.abs(mx) * 0.08, 1);
-      const tLo = mn - pad;
-      const tHi = mx + pad;
-      if (!m.init) {
-        m.lo = tLo;
-        m.hi = tHi;
-        m.init = true;
-      } else {
-        // 平滑跟随，避免量程抖动
-        m.lo += (tLo - m.lo) * 0.25;
-        m.hi += (tHi - m.hi) * 0.25;
-      }
-      const latest = data[data.length - 1];
-      const pct = Math.max(0, Math.min(1, (latest - m.lo) / (m.hi - m.lo || 1))) * 100;
-      m.fill.style.height = pct.toFixed(1) + "%";
-      m.val.textContent = fmtNum(latest);
-      m.loEl.textContent = fmtNum(m.lo);
-      m.hiEl.textContent = fmtNum(m.hi);
-    }
-  }
-
-  /** 容器尺寸漂移兜底：与格子实测差超阈值时 setSize（宽对齐 + 高差值补偿） */
-  private syncSizes() {
-    this.fitPlots();
-  }
-
-  // ── 通道状态与通道条 ──
-
-  private ensureChStates(n: number) {
-    while (this.chState.length < n) {
-      this.chState.push({
-        visible: true,
-        gain: 1,
-        offset: 0,
-        color: CH_COLORS[this.chState.length % CH_COLORS.length],
+    if (this.viewMode !== "bars") {
+      this.layoutGrid(this.layout === "overlay" ? 1 : shown.length);
+      const groups = this.layout === "overlay" ? [this.ch.map((_, i) => i)] : shown.map((i) => [i]);
+      groups.forEach((g, k) => {
+        this.charts.push(this.makeChart(g, k === groups.length - 1 || groups.length > STACK_MAX));
       });
     }
-    if (this.chState.length > n) this.chState.length = n;
+    this.render();
+    requestAnimationFrame(() => this.fitCharts());
   }
 
-  private buildChBar() {
-    if (this.chbar.childElementCount === this.chState.length && this.chState.length > 0) return;
-    const frag = document.createDocumentFragment();
-    this.chState.forEach((st, i) => {
+  private layoutGrid(count: number) {
+    let cols = 1;
+    if (count > STACK_MAX) {
+      const w = this.holder.clientWidth - 16;
+      cols = Math.max(1, Math.min(count, Math.floor((w + 8) / (PLOT_MIN_COL + 8))));
+      while (cols > 1 && Math.ceil(count / (cols - 1)) <= Math.ceil(count / cols)) cols--;
+    }
+    this.holder.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    this.holder.style.gridAutoRows = `minmax(${MIN_PLOT_H}px, 1fr)`;
+  }
+
+  private makeChart(channels: number[], showX: boolean): Chart {
+    const overlay = this.layout === "overlay";
+    const cell = document.createElement("div");
+    cell.className = overlay ? "plot-cell" : "plot-cell sub";
+    if (overlay) cell.dataset.overlay = "1";
+    else cell.dataset.ch = String(channels[0]); // 右键菜单识别单通道
+    const row = document.createElement("div");
+    row.className = "plot-body";
+    const body = document.createElement("div");
+    body.className = "plot-canvas";
+    row.appendChild(body);
+    if (this.sideBars) {
+      cell.classList.add("side-bars");
+      const side = document.createElement("div");
+      side.className = "bar-side";
+      side.appendChild(this.makeMeter(channels[0]));
+      row.appendChild(side);
+    }
+    cell.appendChild(row);
+    this.holder.appendChild(cell);
+    let tag: HTMLElement | null = null;
+    if (!overlay) {
+      tag = document.createElement("div");
+      tag.className = "plot-tag";
+      body.appendChild(tag);
+    }
+
+    const chart = {
+      cell, body, tag, channels,
+      auto: { y: null, y2: null },
+      manual: this.manualOf(channels),
+      detach: [],
+    } as unknown as Chart;
+    const useRight = overlay && this.ch.some((c) => c.right && c.visible);
+    const yScale = (key: YKey): uPlot.Scale => ({ range: () => this.yRangeOf(chart, key) });
+    const yAxis = (key: YKey): uPlot.Axis => ({
+      scale: key,
+      side: key === "y" ? 3 : 1,
+      size: (_u, values) => {
+        const need = Math.max(0, ...(values ?? []).map((s) => s?.length ?? 0)) * 6.8 + 12;
+        if (need > this.axisW) this.axisW = Math.min(160, Math.ceil(need));
+        return this.axisW;
+      },
+      space: 26,
+      stroke: () => this.pal.axis,
+      grid: { show: key === "y", stroke: () => this.pal.grid, width: 1 },
+      ticks: { show: false },
+      values: (_u, splits) => fmtTicks(splits),
+    });
+    chart.u = new uPlot(
+      {
+        width: Math.max(120, body.clientWidth),
+        height: Math.max(80, body.clientHeight),
+        // 右侧要放得下末尾刻度的后半截（它带着单位）
+        padding: [20, () => (useRight ? 0 : this.xCfg.unit ? 22 + this.xCfg.unit.length * 4 : 14), showX ? 0 : 8, 0],
+        legend: { show: false },
+        scales: {
+          x: { time: false, range: (_u, min, max) => (min == null || max == null ? [0, 1] : [min, max]) },
+          y: yScale("y"),
+          ...(useRight ? { y2: yScale("y2") } : {}),
+        },
+        axes: [
+          {
+            show: true,
+            size: showX ? 30 : 0,
+            space: 70,
+            stroke: () => this.pal.axis,
+            grid: { stroke: () => this.pal.grid, width: 1 },
+            ticks: { show: false },
+            incrs: () => (isIndexAxis(this.xCfg) ? X_INCRS_INT : X_INCRS),
+            values: (_u, splits) => (showX ? this.xTicks(splits) : splits.map(() => "")),
+          },
+          yAxis("y"),
+          ...(useRight ? [yAxis("y2")] : []),
+        ],
+        cursor: {
+          // 自带的拖选会与平移打架，且松手后按数据全范围重置坐标；手势全部由 plotinteract 接管
+          drag: { x: false, y: false, setScale: false },
+          bind: { mousedown: () => null, mouseup: () => null, click: () => null, dblclick: () => null },
+          sync: { key: this.sync.key, setSeries: false, scales: ["x", null] },
+          points: { size: 6 },
+        },
+        series: [
+          {},
+          ...channels.map(
+            (i): uPlot.Series => ({
+              scale: useRight && this.ch[i].right ? "y2" : "y",
+              // 用函数取色：换色只需重绘
+              stroke: () => this.ch[i]?.color ?? CH_COLORS[0],
+              width: 1.4,
+              show: this.ch[i].visible,
+              points: {
+                size: 5,
+                fill: () => this.ch[i]?.color ?? CH_COLORS[0],
+                // 放大到看得清单个样本时画出采样点，区分「真数据」与「连线」
+                show: (u) => this.pointsVisible(u),
+              },
+            }),
+          ),
+        ],
+        hooks: {
+          draw: [(u) => this.drawMarks(u)],
+          setCursor: [() => this.updateReadout()],
+        },
+      },
+      [[], ...channels.map(() => [])] as unknown as uPlot.AlignedData,
+      body,
+    );
+    this.bindGestures(chart, useRight, showX);
+    return chart;
+  }
+
+  private bindGestures(chart: Chart, useRight: boolean, showX: boolean) {
+    const keys: YKey[] = useRight ? ["y", "y2"] : ["y"];
+    const zoomY = (ks: YKey[], f: number, at: number) => {
+      for (const k of ks) chart.manual[k] = zoomRange(this.yRangeOf(chart, k), f, at);
+      this.render();
+    };
+    const resetY = (ks: YKey[]) => {
+      for (const k of ks) {
+        chart.manual[k] = null;
+        chart.auto[k] = null;
+      }
+      this.render();
+    };
+    chart.detach.push(
+      attachPlotGestures(chart.u.over, {
+        zoomX: (f, at) => {
+          this.view.zoom(f, at);
+          this.viewMoved(true);
+        },
+        panX: (d) => {
+          if (this.view.follow && this.view.package && d) return; // 整组已全部可见，没有可平移的余地
+          this.view.pan(d);
+          this.viewMoved(true);
+        },
+        zoomY: (f, at) => zoomY(keys, f, at),
+        panY: (d) => {
+          // 量程自动时上下拖没有意义；手动放大过才跟着走
+          const ks = keys.filter((k) => chart.manual[k]);
+          if (!ks.length) return;
+          for (const k of ks) chart.manual[k] = panRange(chart.manual[k]!, d);
+          this.render();
+        },
+        boxStart: () => {
+          // 框选期间画面不能继续滚动，否则松手时框住的已不是当初那一段
+          if (this.view.follow && !this.view.package) this.toggleHold();
+        },
+        box: (x0, x1, y0, y1) => {
+          if (y1 - y0 < 1) {
+            for (const k of keys) {
+              const [lo, hi] = this.yRangeOf(chart, k);
+              chart.manual[k] = [lo + (hi - lo) * y0, lo + (hi - lo) * y1];
+            }
+          }
+          this.view.box(x0, x1);
+          this.viewMoved(true);
+        },
+        reset: () => this.fit(),
+        resetY: () => resetY(keys),
+        grab: (f, w) => this.grabMark(f, w),
+      }),
+    );
+    const axes = [...chart.u.root.querySelectorAll<HTMLElement>(".u-axis")];
+    // 不显示横轴的子图里 uPlot 不会创建横轴元素
+    const ax = showX ? axes.shift() : undefined;
+    if (ax) {
+      chart.detach.push(
+        attachAxisGestures(ax, "x", {
+          zoom: (f, at) => {
+            this.view.zoom(f, at);
+            this.viewMoved(true);
+          },
+          reset: () => this.fit(),
+        }),
+      );
+    }
+    axes.forEach((el, i) => {
+      const k = keys[i];
+      if (k) {
+        chart.detach.push(
+          attachAxisGestures(el, "y", { zoom: (f, at) => zoomY([k], f, at), reset: () => resetY([k]) }),
+        );
+      }
+    });
+  }
+
+  /** 视口被用户改动：离开跟随即冻结（逐点），立刻按旧数据重画一次，再去取新窗口 */
+  private viewMoved(refitY: boolean) {
+    if (!this.view.package && !this.view.follow) this.setHeld(true);
+    if (refitY) for (const c of this.charts) c.auto = { y: null, y2: null };
+    this.render();
+    this.onViewChange?.();
+    this.refresh();
+  }
+
+  // ── 渲染 ──
+
+  private refreshPalette() {
+    this.pal = {
+      grid: cssVar("--grid") || cssVar("--border") || "#2c313a",
+      axis: cssVar("--fg-dim") || "#8b919c",
+      fg: cssVar("--fg") || "#dce0e8",
+    };
+  }
+
+  /** 尺寸贴合容器。画布绝对定位，不参与格子的高度计算，不会出现「内容撑大容器」的循环 */
+  private fitCharts() {
+    for (const c of this.charts) {
+      const w = c.body.clientWidth;
+      const h = c.body.clientHeight;
+      if (w > 0 && h > 0 && (c.u.width !== w || c.u.height !== h)) c.u.setSize({ width: w, height: h });
+    }
+  }
+
+  private xTicks(splits: number[]): string[] {
+    if (isIndexAxis(this.xCfg)) return splits.map((v) => String(Math.round(v)));
+    const s = fmtTicks(splits);
+    if (s.length && this.xCfg.unit) s[s.length - 1] += ` ${this.xCfg.unit}`;
+    return s;
+  }
+
+  /** 增益 / 偏移变换；缺测保持 null（曲线断开），绝不能变成 0 */
+  private values(i: number): (number | null)[] {
+    const src = this.dto?.series[i] ?? [];
+    const { gain, offset } = this.ch[i];
+    if (gain === 1 && offset === 0) return src;
+    return src.map((v) => (v == null ? null : v * gain + offset));
+  }
+
+  private yRangeOf(chart: Chart, key: YKey): YRange {
+    return chart.manual[key] ?? this.yPreset ?? chart.auto[key] ?? [0, 1];
+  }
+
+  /** 用手头的数据按当前视口重画。拖动时先画旧数据，新窗口几毫秒后补上 */
+  private render() {
+    const dto = this.dto;
+    if (!dto) return;
+    const { lo, hi } = this.view.x;
+    const n = dto.series[0]?.length ?? 0;
+    const xs = new Array<number>(n);
+    for (let k = 0; k < n; k++) xs[k] = toX(dto.x0 + k * dto.dx, this.xCfg);
+    const k0 = Math.max(0, Math.floor((lo - dto.x0) / dto.dx));
+    const k1 = Math.min(n, Math.ceil((hi - dto.x0) / dto.dx) + 1);
+    const [min, max] = [toX(lo, this.xCfg), toX(hi, this.xCfg)];
+    const sticky = !this.held;
+    const axisW = this.axisW;
+    for (const c of this.charts) {
+      const rows = c.channels.map((i) => this.values(i));
+      for (const key of ["y", "y2"] as YKey[]) {
+        const seen = rows
+          .filter((_, j) => {
+            const st = this.ch[c.channels[j]];
+            return st.visible && (st.right && this.layout === "overlay" ? "y2" : "y") === key;
+          })
+          .map((r) => r.slice(k0, k1));
+        c.auto[key] = autoRange(c.auto[key], finiteRange(seen), sticky);
+      }
+      const data = [xs, ...rows] as unknown as uPlot.AlignedData;
+      c.u.batch(() => {
+        c.u.setData(data, false); // 不让 uPlot 按数据重置横轴，视口由我们说了算
+        c.u.setScale("x", { min, max });
+      });
+      if (c.tag) this.renderTag(c.tag, c.channels[0]);
+    }
+    // 某张图加宽了 Y 轴：其余图跟上，左缘保持对齐（uPlot 在微任务里才排版，等一帧再比）
+    requestAnimationFrame(() => {
+      if (this.axisW === axisW) return;
+      this.holder.style.setProperty("--plot-yw", `${this.axisW}px`);
+      for (const c of this.charts) c.u.redraw(false, true);
+    });
+    if (this.viewMode !== "waveform") this.updateMeters(dto);
+    this.updateReadout();
+  }
+
+  private renderTag(tag: HTMLElement, i: number) {
+    const text = this.titleFor(i);
+    if (tag.textContent !== text) tag.textContent = text;
+    tag.style.setProperty("--c", this.ch[i].color);
+  }
+
+  private pointsVisible(u: uPlot): boolean {
+    const dto = this.dto;
+    if (!dto || dto.bucket !== 1) return false;
+    const { lo, hi } = this.view.x;
+    return u.over.clientWidth / Math.max(1, hi - lo) > 7;
+  }
+
+  // ── 测量光标 ──
+
+  get measuring(): boolean {
+    return this.marks !== null;
+  }
+
+  toggleMeasure() {
+    if (this.marks) {
+      this.marks = null;
+    } else {
+      const { lo, hi } = this.view.x;
+      this.marks = { a: Math.round(lo + (hi - lo) / 3), b: Math.round(lo + ((hi - lo) * 2) / 3) };
+    }
+    for (const c of this.charts) c.u.redraw(false);
+    this.updateReadout();
+    this.onViewChange?.();
+  }
+
+  private grabMark(frac: number, width: number): ((f: number) => void) | null {
+    const m = this.marks;
+    if (!m) return null;
+    const x0 = this.view.x;
+    const at = (i: number) => Math.abs((i - x0.lo) / (x0.hi - x0.lo) - frac) * width;
+    const near = at(m.a) <= at(m.b) ? "a" : "b";
+    if (at(m[near]) > 8) return null;
+    return (f) => {
+      const { lo, hi } = this.view.x; // 实时滚动时视口一直在动
+      m[near] = Math.round(lo + (hi - lo) * f);
+      for (const c of this.charts) c.u.redraw(false);
+      this.updateReadout();
+    };
+  }
+
+  private drawMarks(u: uPlot) {
+    const m = this.marks;
+    if (!m) return;
+    const { ctx, bbox } = u;
+    const dpr = devicePixelRatio || 1;
+    ctx.save();
+    ctx.font = `600 ${11 * dpr}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textBaseline = "top";
+    for (const [name, i] of [["A", m.a], ["B", m.b]] as const) {
+      const x = Math.round(u.valToPos(toX(i, this.xCfg), "x", true));
+      if (x < bbox.left || x > bbox.left + bbox.width) continue;
+      ctx.strokeStyle = this.pal.fg;
+      ctx.lineWidth = dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(x, bbox.top);
+      ctx.lineTo(x, bbox.top + bbox.height);
+      ctx.stroke();
+      ctx.fillStyle = this.pal.fg;
+      ctx.fillText(name, x + 4 * dpr, bbox.top + 2 * dpr);
+    }
+    ctx.restore();
+  }
+
+  /** 序号处的读数：取最近的已载入点；抽稀时是该处的近似值 */
+  private valueAt(i: number, at: number): number | null {
+    const dto = this.dto!;
+    const k = Math.round((at - dto.x0) / dto.dx);
+    const v = dto.series[i]?.[k];
+    if (v == null) return null;
+    const st = this.ch[i];
+    return v * st.gain + st.offset;
+  }
+
+  /** 测量光标处的准确读数；还没取到时先给图上的近似值 */
+  private markValue(i: number, at: number): number | null {
+    const dto = this.dto!;
+    if (at < dto.first || at >= dto.head) return null;
+    const k = at - dto.x0;
+    if (dto.bucket === 1 && k >= 0 && k < (dto.series[i]?.length ?? 0)) return this.valueAt(i, at);
+    // 逐点模式同一序号的样本不会再变（新增通道除外）；分包每来一组都要重取
+    const rev = `${dto.epoch}/${dto.package ? dto.rev : dto.channels.length}/${this.held}`;
+    const hit = this.markVals.get(at);
+    if (hit?.rev !== rev) void this.fetchMark(at, rev);
+    if (!hit) return this.valueAt(i, at);
+    const v = hit.vals[i];
+    return v == null ? null : v * this.ch[i].gain + this.ch[i].offset;
+  }
+
+  private async fetchMark(at: number, rev: string) {
+    if (this.markBusy.has(at)) return;
+    this.markBusy.add(at);
+    try {
+      const d = await this.api.plotView({ start: at, end: at + 1, max_points: 100, held: this.held });
+      if (this.markVals.size > 200) this.markVals.clear(); // 拖动光标时每个位置都会留一份
+      if (d.epoch === this.dto?.epoch) this.markVals.set(at, { rev, vals: d.series.map((s) => s[at - d.x0] ?? null) });
+    } catch {
+      /* 下次刷新再取 */
+    } finally {
+      this.markBusy.delete(at);
+    }
+    this.updateMeasure();
+  }
+
+  private fmtX(i: number): string {
+    return fmtX(toX(i, this.xCfg), this.xCfg);
+  }
+
+  // ── 读数：通道面板数值、测量栏 ──
+
+  /** 十字线所在样本序号；鼠标不在图上返回 null */
+  private hoverIndex(): number | null {
+    for (const c of this.charts) {
+      const left = c.u.cursor.left ?? -1;
+      if (left < 0 || !this.dto?.series.length) continue;
+      const x = c.u.posToVal(left, "x");
+      return (x - this.xCfg.start) / this.xCfg.step;
+    }
+    return null;
+  }
+
+  private updateReadout() {
+    const dto = this.dto;
+    if (!dto) return;
+    const h = this.hoverIndex();
+    const rows = this.chbar.querySelectorAll<HTMLElement>(".ch-chip");
+    rows.forEach((row) => {
+      const i = Number(row.dataset.ch);
+      const st = this.ch[i];
+      const c = dto.channels[i];
+      if (!st || !c) return;
+      const last = c.last == null ? null : c.last * st.gain + st.offset;
+      // 整组数据没有「当前值」，不指着图时留空
+      const v = h !== null ? this.valueAt(i, h) : dto.package ? null : last;
+      // 抽稀后的点是一段里的最大 / 最小值，不是指针处的样本
+      const approx = h !== null && v !== null && dto.bucket > 1 ? "≈" : "";
+      setText(row.querySelector(".ch-val"), approx + fmtVal(v));
+      setText(row.querySelector(".ch-unit"), c.unit);
+      const m = scaleMetrics(dto.metrics[i], st);
+      for (const k of ["min", "max", "mean", "peak_to_peak", "std", "rms"] as const) {
+        setText(row.querySelector(`[data-m="${k}"]`), m ? fmtVal(m[k]) : "—");
+      }
+      if (dto.package) setText(row.querySelector('[data-m="peak"]'), this.peakText(i));
+    });
+    this.chbar.classList.toggle("hovering", h !== null);
+    setText(this.root.querySelector("#plot-cursor"), h === null ? "" : `x = ${this.fmtX(h)}`);
+    this.updateMeasure();
+  }
+
+  /** 可见范围内最大值所在的横坐标 */
+  private peakText(i: number): string {
+    const m = scaleMetrics(this.dto!.metrics[i], this.ch[i]);
+    return m ? this.fmtX(m.max_at) : "—";
+  }
+
+  private updateMeasure() {
+    const m = this.marks;
+    this.measureEl.classList.toggle("hidden", !m);
+    if (!m || !this.dto) return;
+    const d = m.b - m.a;
+    const parts: [string, string][] = [
+      ["A", this.fmtX(m.a)],
+      ["B", this.fmtX(m.b)],
+      ["Δ", fmtX(d * this.xCfg.step, this.xCfg)],
+    ];
+    if (this.xCfg.unit === "s" && d) parts.push(["1/Δ", `${fmtVal(Math.abs(1 / (d * this.xCfg.step)))} Hz`]);
+    this.ch.forEach((st, i) => {
+      if (!st.visible) return;
+      const [a, b] = [this.markValue(i, m.a), this.markValue(i, m.b)];
+      const diff = a == null || b == null ? null : b - a;
+      const unit = this.dto!.channels[i].unit;
+      parts.push([this.labelFor(i), `${fmtVal(a)} → ${fmtVal(b)}  Δ ${fmtVal(diff)}${unit ? ` ${unit}` : ""}`]);
+    });
+    // 名字来自设备，只能走 textContent
+    this.measureEl.replaceChildren(
+      ...parts.map(([k, v]) => {
+        const el = document.createElement("span");
+        const b = document.createElement("b");
+        b.textContent = k;
+        el.append(b, ` ${v}`);
+        return el;
+      }),
+    );
+  }
+
+  private updateLive(pending: number) {
+    this.liveBtn.classList.toggle("hidden", !this.held);
+    if (!this.held) return;
+    const key = this.view.package ? "plot.live.package" : "plot.live.stream";
+    setText(this.liveBtn.querySelector("span"), pending ? t(key, { n: pending }) : t("plot.live"));
+  }
+
+  private updateInfo(dto: PlotViewDto, changed: boolean) {
+    const now = performance.now();
+    const seqs = dto.channels.reduce((a, c) => a + c.seq, 0);
+    if (!this.held && changed) this.rate.push(now, dto.package ? seqs : dto.head);
+    // 冻结期间不再计数，显示冻结那一刻的速率
+    const hz = this.rate.perSec(this.held ? undefined : now);
+    const text = dto.package
+      ? t("plot.info.package", { len: dto.head, seq: seqs })
+      : t("plot.totalPoints", { n: dto.head - dto.first });
+    setText(this.info.querySelector(".n"), dto.skipped ? `${text} · ${t("plot.skipped", { n: dto.skipped })}` : text);
+    const rateEl = this.info.querySelector<HTMLButtonElement>(".rate");
+    if (!rateEl) return;
+    rateEl.classList.toggle("hidden", !(hz > 0));
+    setText(rateEl, dto.package ? t("plot.rate.package", { n: fmtVal(round3(hz)) }) : t("plot.rate.stream", { n: fmtVal(round3(hz)) }));
+    rateEl.disabled = dto.package;
+    rateEl.onclick = () => this.onAdoptRate?.(round3(hz));
+  }
+
+  /** 没有波形时说明原因：配置错误 > 收到了数据但认不出 > 还没有数据 */
+  private updateEmpty(dto: PlotViewDto) {
+    const none = dto.head === dto.first;
+    this.empty.classList.toggle("hidden", !none);
+    if (!none) return;
+    const p = dto.preview;
+    setText(
+      this.empty.querySelector(".msg"),
+      dto.config_error
+        ? t("plot.empty.config", { e: configErrorText(dto.config_error) })
+        : p?.raw && !p.accepted
+          ? t("plot.empty.unparsed", { why: reasonText(p.reason) })
+          : t("plot.empty.waiting"),
+    );
+    setText(this.empty.querySelector(".raw"), p?.raw ?? "");
+  }
+
+  // ── 通道面板 ──
+
+  private buildChPanel() {
+    const chips = this.ch.map((st, i) => {
       const chip = document.createElement("div");
       chip.className = "ch-chip";
       chip.dataset.ch = String(i);
+      chip.dataset.key = this.keyOf(i);
+      chip.classList.toggle("off", !st.visible);
+      chip.classList.toggle("open", this.expanded.has(this.keyOf(i)));
+      const m = (k: string) => `<span><i>${t(`plot.m.${k}`)}</i><b data-m="${k}">—</b></span>`;
       chip.innerHTML =
-        `<input type="color" class="ch-color" value="${st.color}" title="${t("plot.chColor")}" />` +
-        `<span class="ch-name">${this.labelFor(i)}</span>` +
-        `<label class="chk" title="${t("plot.chShow")}"><input type="checkbox" class="ch-vis" ${st.visible ? "checked" : ""} /></label>` +
-        `<span class="ch-io" title="${t("plot.chGain")}">×<input type="number" class="ch-gain" value="${st.gain}" step="0.1" /></span>` +
-        `<span class="ch-io" title="${t("plot.chOffset")}">+<input type="number" class="ch-off" value="${st.offset}" step="1" /></span>`;
-      frag.appendChild(chip);
+        `<div class="ch-row">` +
+        `<input type="color" class="ch-color" title="${t("plot.chColor")}" />` +
+        `<input type="text" class="ch-name" maxlength="64" spellcheck="false" title="${t("plot.chRename")}" />` +
+        `<span class="ch-num"><b class="ch-val">—</b><span class="ch-unit"></span></span>` +
+        `<label class="ch-eye" title="${t("plot.chShow")}"><input type="checkbox" class="ch-vis" />${icon("eye")}${icon("eye-off")}</label>` +
+        `<button type="button" class="ch-more" title="${t("plot.chMore")}">${icon("chevron-down")}</button>` +
+        `</div>` +
+        `<div class="ch-stats">${m("min")}${m("max")}${m("mean")}${m("peak_to_peak")}` +
+        `<span class="ch-peak"><i>${t("plot.m.peak")}</i><b data-m="peak">—</b></span></div>` +
+        `<div class="ch-detail">` +
+        `<div class="ch-stats">${m("std")}${m("rms")}</div>` +
+        `<div class="ch-ios"><label title="${t("plot.chGain")}">×<input type="number" class="ch-gain" step="any" /></label>` +
+        `<label title="${t("plot.chOffset")}">+<input type="number" class="ch-off" step="any" /></label>` +
+        `<label class="ch-axis" title="${t("plot.chRight.title")}"><input type="checkbox" class="ch-right" /><span>${t("plot.chRight")}</span></label></div>` +
+        `</div>`;
+      const q = <T extends HTMLElement>(s: string) => chip.querySelector<T>(s)!;
+      q<HTMLInputElement>(".ch-color").value = st.color;
+      q<HTMLInputElement>(".ch-name").value = st.alias;
+      q<HTMLInputElement>(".ch-name").placeholder = this.dto?.channels[i]?.name || `CH${i + 1}`;
+      q<HTMLInputElement>(".ch-vis").checked = st.visible;
+      q<HTMLInputElement>(".ch-gain").value = String(st.gain);
+      q<HTMLInputElement>(".ch-off").value = String(st.offset);
+      q<HTMLInputElement>(".ch-right").checked = st.right;
+      return chip;
     });
-    this.chbar.replaceChildren(frag);
-    this.chbar.classList.toggle("hidden", this.chState.length === 0);
+    this.swapChips(chips);
+    this.chbar.classList.toggle("many", this.ch.length > 8);
+  }
+
+  /**
+   * 换上新面板，但正在操作的那一格保留原节点：改名 / 填数途中冒出新通道会重建面板，
+   * 只有不动节点才能完整保住焦点、插入点和还没输完的内容（数字框里单独的「-」读不出来）。
+   */
+  private swapChips(next: HTMLElement[]) {
+    const el = document.activeElement;
+    const old = el?.closest<HTMLElement>(".ch-chip");
+    const at = old && this.chbar.contains(old) ? next.findIndex((c) => c.dataset.key === old.dataset.key) : -1;
+    if (!old || at < 0) {
+      this.chbar.replaceChildren(...next);
+      return;
+    }
+    const fresh = next[at];
+    old.dataset.ch = fresh.dataset.ch;
+    old.className = fresh.className;
+    const inputs = fresh.querySelectorAll("input");
+    old.querySelectorAll("input").forEach((input, k) => {
+      if (input === el) return;
+      input.value = inputs[k].value;
+      input.checked = inputs[k].checked;
+    });
+    for (const c of [...this.chbar.children]) if (c !== old) c.remove();
+    old.before(...next.slice(0, at));
+    old.after(...next.slice(at + 1));
   }
 
   private onChInput(e: Event) {
-    const target = e.target as HTMLElement;
-    const chip = target.closest<HTMLElement>(".ch-chip");
+    const el = e.target as HTMLInputElement;
+    const chip = el.closest<HTMLElement>(".ch-chip");
     if (!chip) return;
     const i = Number(chip.dataset.ch);
-    const st = this.chState[i];
+    const st = this.ch[i];
     if (!st) return;
-    const el = e.target as HTMLInputElement;
     if (el.classList.contains("ch-color")) {
       st.color = el.value;
-      this.applyChLive(i);
+      const m = this.meters[i];
+      if (m) m.swatch.style.background = m.fill.style.background = st.color;
+    } else if (el.classList.contains("ch-name")) {
+      st.alias = el.value.trim();
+      const m = this.meters[i];
+      if (m) setText(m.root.querySelector(".bar-name"), this.labelFor(i));
     } else if (el.classList.contains("ch-vis")) {
       st.visible = el.checked;
-      this.applyChLive(i);
+      chip.classList.toggle("off", !st.visible);
+      this.meters[i]?.root.classList.toggle("hidden", !st.visible);
+      this.charts.find((c) => this.layout === "overlay" && c.channels.includes(i))?.u.setSeries(i + 1, { show: st.visible });
+    } else if (el.classList.contains("ch-right")) {
+      st.right = el.checked;
     } else if (el.classList.contains("ch-gain")) {
       const v = Number(el.value);
       st.gain = Number.isFinite(v) && v !== 0 ? v : 1;
@@ -650,206 +1152,210 @@ export class PlotPage {
       const v = Number(el.value);
       st.offset = Number.isFinite(v) ? v : 0;
     }
+    for (const c of this.charts) if (c.channels.includes(i)) c.auto = { y: null, y2: null };
+    // 只有增减子图、出现 / 取消右轴才需要重建；其余重画即可，正在输入的焦点不会丢
+    if (this.dto && this.structureKey(this.dto) !== this.structure) this.rebuildCharts();
+    else this.render();
   }
 
-  /** 颜色/显隐变更即时生效（不重建） */
-  private applyChLive(i: number) {
-    const st = this.chState[i];
-    if (!st) return;
-    if (this.layout === "overlay" && this.overlay) {
-      const s = this.overlay.series[i + 1];
-      if (s) {
-        s.stroke = st.color;
-        s.show = st.visible;
-      }
-      this.overlay.redraw();
-    } else {
-      const p = this.plots[i];
-      if (p) {
-        p.series[1].stroke = st.color;
-        p.redraw();
-      }
-      this.cells[i]?.classList.toggle("hidden", !st.visible);
+  private rebuildCharts() {
+    this.rebuild();
+    this.updateReadout();
+  }
+
+  private onChClick(e: Event) {
+    const btn = (e.target as HTMLElement).closest(".ch-more");
+    const chip = btn?.closest<HTMLElement>(".ch-chip");
+    if (!chip) return;
+    const k = this.keyOf(Number(chip.dataset.ch));
+    if (this.expanded.has(k)) this.expanded.delete(k);
+    else this.expanded.add(k);
+    chip.classList.toggle("open");
+  }
+
+  // ── 柱状表 ──
+
+  private makeMeter(i: number): HTMLElement {
+    const root = document.createElement("div");
+    root.className = "bar-meter";
+    root.classList.toggle("hidden", !this.ch[i].visible);
+    root.innerHTML =
+      `<div class="bar-head"><i class="bar-swatch"></i><span class="bar-name"></span></div>` +
+      `<div class="bar-track"><div class="bar-fill"></div><span class="bar-val">—</span></div>` +
+      `<div class="bar-range"><span class="lo">—</span><span class="hi">—</span></div>`;
+    const q = (s: string) => root.querySelector<HTMLElement>(s)!;
+    q(".bar-name").textContent = this.labelFor(i);
+    q(".bar-swatch").style.background = q(".bar-fill").style.background = this.ch[i].color;
+    this.meters[i] = {
+      root, swatch: q(".bar-swatch"), fill: q(".bar-fill"), val: q(".bar-val"), loEl: q(".lo"), hiEl: q(".hi"),
+      range: null,
+    };
+    return root;
+  }
+
+  private updateMeters(dto: PlotViewDto) {
+    this.meters.forEach((m, i) => {
+      const st = this.ch[i];
+      const x = scaleMetrics(dto.metrics[i], st);
+      // 整组数据的最后一个点没有意义，柱高取组内最大值
+      const last = dto.package ? dto.metrics[i]?.max : dto.channels[i]?.last;
+      m.range = this.yPreset ?? autoRange(m.range, x ? [x.min, x.max] : null, true);
+      const [lo, hi] = m.range;
+      const v = last == null ? null : last * st.gain + st.offset;
+      const pct = v == null ? 0 : Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1))) * 100;
+      m.fill.style.height = `${pct.toFixed(1)}%`;
+      setText(m.val, fmtVal(v));
+      setText(m.loEl, fmtVal(Number(lo.toPrecision(3))));
+      setText(m.hiEl, fmtVal(Number(hi.toPrecision(3))));
+    });
+  }
+
+  // ── 键盘 ──
+
+  private onKey(e: KeyboardEvent) {
+    if (!this.root.offsetParent || e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest?.("input, textarea, select, button, [contenteditable], .dd, .ctx-menu, .modal")) return;
+    const zoom = (f: number) => {
+      this.view.zoom(f, 0.5);
+      this.viewMoved(true);
+    };
+    const pan = (d: number) => {
+      if (this.view.follow && this.view.package) return;
+      this.view.pan(d);
+      this.viewMoved(true);
+    };
+    const act: Record<string, () => void> = {
+      " ": () => this.toggleHold(),
+      ArrowLeft: () => pan(e.shiftKey ? -0.5 : -0.1),
+      ArrowRight: () => pan(e.shiftKey ? 0.5 : 0.1),
+      "+": () => zoom(wheelFactor({ deltaY: -100, deltaMode: 0 })),
+      "=": () => zoom(wheelFactor({ deltaY: -100, deltaMode: 0 })),
+      "-": () => zoom(wheelFactor({ deltaY: 100, deltaMode: 0 })),
+      Home: () => {
+        this.view.jump("start");
+        this.viewMoved(true);
+      },
+      End: () => {
+        if (!this.view.package) return this.resume();
+        this.view.jump("end");
+        this.viewMoved(true);
+      },
+      f: () => this.fit(),
+      m: () => this.toggleMeasure(),
+    };
+    const fn = act[e.key] ?? act[e.key.toLowerCase()];
+    if (!fn) return;
+    e.preventDefault();
+    fn();
+  }
+
+  // ── 导出 ──
+
+  /** 右键菜单：把子图（ch）或叠加图（null）合成为 PNG 写剪贴板，失败转下载 */
+  async copyChartPng(ch: number | null) {
+    const chart = this.charts.find((c) => (ch === null ? c.cell.dataset.overlay : c.cell.dataset.ch === String(ch)));
+    if (!chart || !chart.cell.clientWidth) return;
+    const shown = chart.channels
+      .filter((i) => this.ch[i].visible)
+      .map((i) => ({ label: this.titleFor(i), color: this.ch[i].color }));
+    // 论文风格是白底，而画布上的网格与刻度是主题色：换色重画、拷走、再换回来。
+    // uPlot 在微任务里落笔，全程不让出事件循环，屏幕上看不到中间状态
+    const paper = getChartStyle() === "paper";
+    if (paper) {
+      this.pal = PAPER_CANVAS;
+      chart.u.redraw(false);
+      await Promise.resolve();
     }
-    const m = this.meters[i];
-    if (m) {
-      m.swatch.style.background = st.color;
-      m.fill.style.background = st.color;
-      m.root.classList.toggle("hidden", !st.visible);
+    const png = composePng(chart.cell, shown);
+    if (paper) {
+      this.refreshPalette();
+      chart.u.redraw(false);
+    }
+    const blob = await png;
+    if (!blob) return;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    } catch {
+      downloadBlob(blob, `maxcom_chart_${Date.now()}.png`); // WebView 不允许写图像 → 落盘兜底
+    }
+  }
+
+  /** 导出原始数据（未抽稀、不含增益偏移）。ch 为空 = 全部通道；visible = 只导出可见范围 */
+  async exportCsv(ch?: number | null, visible = false) {
+    const q: PlotCsvQuery = { held: this.held, channels: ch == null ? [] : [ch] };
+    if (visible) {
+      const { lo, hi } = this.view.x;
+      q.start = Math.max(0, Math.ceil(lo));
+      q.end = Math.floor(hi) + 1;
+    }
+    if (this.xCfg.unit || this.xCfg.step !== 1 || this.xCfg.start !== 0) {
+      q.x_name = this.xCfg.unit ? `x(${this.xCfg.unit})` : "x";
+      q.x_start = this.xCfg.start;
+      q.x_step = this.xCfg.step;
+    }
+    const name = `maxcom_plot_${Date.now()}.csv`;
+    let path: string | null;
+    try {
+      path = await pickSavePath(name);
+    } catch {
+      return;
+    }
+    try {
+      const r = await this.api.plotExportCsv(path, q);
+      if (typeof r === "string") downloadBlob(new Blob([r], { type: "text/csv;charset=utf-8" }), name);
+      else this.onNotice?.(t("plot.export.ok", { n: r }), false);
+    } catch (e) {
+      this.onNotice?.(t("plot.export.fail", { e: String(e) }), true);
     }
   }
 }
 
-/** 圆角矩形路径（避免依赖 ctx.roundRect） */
-function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rr = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
+/** 解析失败原因代码 → 文案；新代码没有翻译时原样显示，不至于空白 */
+export function reasonText(code: string | null | undefined): string {
+  if (!code) return "";
+  const k = `plot.reason.${code}`;
+  const s = t(k);
+  return s === k ? code : s;
 }
 
-/** 同屏(子图)模式：把格子右侧柱状表(.bar-side)按实际渲染合成到 PNG 上 */
-function drawBarSide(ctx: CanvasRenderingContext2D, side: HTMLElement, cellRect: DOMRect, pal: ExportPalette): void {
-  const pad = 10;
-  side.querySelectorAll<HTMLElement>(".bar-meter").forEach((m) => {
-    if (m.classList.contains("hidden")) return;
-    const mr = m.getBoundingClientRect();
-    if (mr.width <= 1 || mr.height <= 1) return;
-    const mx = mr.left - cellRect.left;
-    const my = mr.top - cellRect.top;
-    roundRectPath(ctx, mx, my, mr.width, mr.height, 8);
-    ctx.fillStyle = pal.bg;
-    ctx.fill();
-    ctx.strokeStyle = pal.border;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    // 头部：色标 + 通道名（长标题按表体宽度截断「…」防溢出）
-    const head = m.querySelector<HTMLElement>(".bar-head");
-    let hy = my + pad;
-    if (head) {
-      const swatch = head.querySelector<HTMLElement>(".bar-swatch");
-      const sw = swatch ? getComputedStyle(swatch).backgroundColor : CH_COLORS[0];
-      const label = head.textContent?.trim() ?? "";
-      ctx.fillStyle = sw;
-      ctx.fillRect(mx + pad, hy, 9, 9);
-      ctx.fillStyle = pal.dim;
-      ctx.font = pal.fontLabel;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      const headLeft = mx + pad;
-      const headRight = mx + mr.width - pad;
-      const labelX = headLeft + 15; // 色标 9 + 间距 6
-      const maxW = Math.max(0, headRight - labelX);
-      let text = label;
-      if (ctx.measureText(text).width > maxW) {
-        while (text.length && ctx.measureText(text + "…").width > maxW) text = text.slice(0, -1);
-        text += "…";
-      }
-      ctx.fillText(text, labelX, hy + 5);
-      hy += 9 + 6;
-    }
-    // 轨道 + 填充条 + 当前值
-    const track = m.querySelector<HTMLElement>(".bar-track");
-    if (track) {
-      const tr = track.getBoundingClientRect();
-      const tx = tr.left - cellRect.left;
-      const ty = tr.top - cellRect.top;
-      const tw = tr.width;
-      const th = tr.height;
-      roundRectPath(ctx, tx, ty, tw, th, 5);
-      ctx.fillStyle = pal.track;
-      ctx.fill();
-      ctx.strokeStyle = pal.border;
-      ctx.stroke();
-      const fill = track.querySelector<HTMLElement>(".bar-fill");
-      if (fill) {
-        const fc = getComputedStyle(fill).backgroundColor;
-        const pct = Math.max(0, Math.min(1, (parseFloat(fill.style.height) || 0) / 100));
-        const fh = pct * th;
-        ctx.fillStyle = fc;
-        ctx.globalAlpha = 0.9;
-        ctx.fillRect(tx + 1, ty + th - fh, tw - 2, fh);
-        ctx.globalAlpha = 1;
-      }
-      const val = track.querySelector<HTMLElement>(".bar-val");
-      if (val) {
-        ctx.fillStyle = pal.fg;
-        ctx.font = pal.fontMono;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(val.textContent ?? "", tx + tw / 2, ty + th / 2);
-        ctx.textAlign = "left";
-      }
-    }
-    // 量程（低/高）
-    const range = m.querySelector<HTMLElement>(".bar-range");
-    if (range) {
-      const rr = range.getBoundingClientRect();
-      const rcX = rr.left - cellRect.left;
-      const rcY = rr.top - cellRect.top + rr.height / 2;
-      ctx.fillStyle = pal.dim;
-      ctx.font = pal.fontMono;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
-      ctx.fillText(range.querySelector<HTMLElement>(".lo")?.textContent ?? "", rcX, rcY);
-      ctx.textAlign = "right";
-      ctx.fillText(range.querySelector<HTMLElement>(".hi")?.textContent ?? "", rr.right - cellRect.left, rcY);
-      ctx.textAlign = "left";
-    }
-  });
+/** 引擎的格式配置错误（英文短句，见 parser.rs）→ 界面文案；没收录的原样显示 */
+export function configErrorText(e: string): string {
+  const m = /frame_length_not_multiple: (\d+) .*? (\d+) bytes/.exec(e);
+  if (m) return t("plot.cfgErr.frameLen", { len: m[1], unit: m[2] });
+  if (/empty frame_header|hex header/.test(e)) return t("plot.cfgErr.header");
+  return e;
 }
 
-/** 把图表格子（标题 + 画布 + 图例标签）合成为一张 PNG */
-async function composePng(
-  cell: HTMLElement,
-  series: { label: string; color: string }[],
-): Promise<Blob | null> {
-  const rect = cell.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
-  const cv = document.createElement("canvas");
-  cv.width = Math.round(rect.width);
-  cv.height = Math.round(rect.height);
-  const ctx = cv.getContext("2d")!;
-  const style = getChartStyle();
-  const pal = getExportPalette(style);
-  ctx.fillStyle = pal.bg; // 与主题底色一致（paper 为白）
-  ctx.fillRect(0, 0, cv.width, cv.height);
-  // 标题（uPlot 标题是 DOM，画布外 → 手动画）
-  const title = cell.querySelector<HTMLElement>(".u-title")?.textContent ?? "";
-  if (title) {
-    ctx.fillStyle = pal.fg;
-    ctx.font = pal.fontTitle;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    ctx.fillText(title, cv.width / 2, 6);
-    ctx.textAlign = "left";
-  }
-  // 画布逐个按位置贴上
-  cell.querySelectorAll("canvas").forEach((c) => {
-    const r = c.getBoundingClientRect();
-    ctx.drawImage(c, r.left - rect.left, r.top - rect.top, r.width, r.height);
-  });
-  // 同屏(子图)模式：格子右侧的柱状表是 DOM（非 canvas），需按实际渲染手动合到图上
-  cell.querySelectorAll<HTMLElement>(".bar-side").forEach((side) => drawBarSide(ctx, side, rect, pal));
-  // 图例：叠加模式的 DOM 表格不进画布，手动画色标+标签在顶部一行
-  ctx.textBaseline = "middle";
-  let lx = 12;
-  for (const s of series) {
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(lx, 14);
-    ctx.lineTo(lx + 16, 14);
-    ctx.stroke();
-    ctx.fillStyle = pal.dim;
-    ctx.font = pal.fontLabel;
-    ctx.fillText(s.label, lx + 21, 14.5);
-    lx += 21 + ctx.measureText(s.label).width + 18;
-    if (lx > cv.width - 60) break; // 放不下就截断
-  }
-  // paper 模式：把 uPlot 画布上烘焙的深色网格重映射为浅灰，避免白底上太深
-  if (style === "paper") lightenGridForPaper(ctx, cv.width, cv.height, cssVar("--border") || "#2c313a");
-  return await new Promise<Blob | null>((res) => cv.toBlob(res, "image/png"));
+/** 引擎计入坏行的原因（见 ascii.rs）；其余只是「这行不是数据」，不用错误色吓人 */
+const BAD_REASONS = new Set(["width_mismatch", "too_many_values", "too_many_channels", "line_too_long", "malformed", "bad_element", "too_many_points"]);
+export const isBadReason = (code: string | null | undefined) => BAD_REASONS.has(code ?? "");
+
+function round3(v: number): number {
+  return v >= 100 ? Math.round(v) : Number(v.toPrecision(3));
 }
 
-/** 列集 → CSV 文本（带 BOM 方便 Excel 识别 UTF-8） */
-function makeCsv(cols: { name: string; data: number[] }[]): string {
-  const rows = Math.max(0, ...cols.map((c) => c.data.length));
-  const lines = [ ["idx", ...cols.map((c) => c.name)].join(",") ];
-  for (let i = 0; i < rows; i++) {
-    lines.push([i, ...cols.map((c) => c.data[i] ?? "")].join(","));
-  }
-  return "\ufeff" + lines.join("\r\n");
+function setText(el: Element | null, s: string) {
+  if (el && el.textContent !== s) el.textContent = s;
 }
 
-function downloadBlob(blob: Blob, name: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+/** 统计量随增益 / 偏移一起换算，与图上的刻度一致 */
+export function scaleMetrics(m: ChannelMetrics | null | undefined, st: { gain: number; offset: number }): ChannelMetrics | null {
+  if (!m || (st.gain === 1 && st.offset === 0)) return m ?? null;
+  const { gain: g, offset: o } = st;
+  const [a, b] = [m.min * g + o, m.max * g + o];
+  const mean = m.mean * g + o;
+  const variance = m.variance * g * g;
+  return {
+    ...m,
+    last: m.last * g + o,
+    min: Math.min(a, b),
+    max: Math.max(a, b),
+    mean,
+    variance,
+    std: Math.sqrt(variance),
+    ...(g < 0 ? { min_at: m.max_at, max_at: m.min_at } : {}),
+    peak_to_peak: Math.abs(m.peak_to_peak * g),
+    rms: Math.sqrt(mean * mean + variance),
+  };
 }

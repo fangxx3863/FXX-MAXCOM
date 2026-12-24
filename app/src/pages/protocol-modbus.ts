@@ -9,8 +9,8 @@ import type { SessionApi } from "../api";
 import { t } from "../i18n";
 import {
   ModbusRx, buildRead, buildWriteCoil, buildWriteReg, buildWriteMulti,
-  hexToBytes, bytesToHex, bytesToHexSpaced, parseNum, parseRegList,
-  exceptionText, appendCrc, type ModbusResponse,
+  hexToBytes, bytesToHex, bytesToHexSpaced, parseNum, parseRegList, pendingOf,
+  appendCrc, MAX_READ_BITS, MAX_READ_REGS, MAX_WRITE_REGS, type ModbusResponse,
 } from "../modbus";
 import type { ProtoController, ProtoCtx } from "./protocol";
 
@@ -23,6 +23,13 @@ interface ActiveReq {
   count: number;
 }
 
+/** Modbus 异常码 → 文案 */
+function exceptionText(code: number): string {
+  const k = `protocol.ex.${code}`;
+  const s = t(k);
+  return s === k ? t("protocol.ex.other") : s;
+}
+
 const MAX_BUF = 4096; // 收发缓冲区显示字节上限
 
 export class ModbusPanel implements ProtoController {
@@ -33,6 +40,9 @@ export class ModbusPanel implements ProtoController {
   private rxBus = new ModbusRx();
   /** 展示用接收缓冲（不随解析消费） */
   private rxShow: number[] = [];
+  /** 有数据还没画出来（面板不可见） */
+  private rxStale = false;
+  private readonly canWatch = typeof ResizeObserver !== "undefined";
   /** 展示用发送缓冲 */
   private txShow: number[] = [];
 
@@ -80,6 +90,8 @@ export class ModbusPanel implements ProtoController {
 
     this.txView = this.q<HTMLTextAreaElement>("#proto-tx")!;
     this.rxView = this.q<HTMLTextAreaElement>("#proto-rx")!;
+    // 从隐藏到可见时尺寸从 0 变为有值，此刻补画（在上屏之前）
+    if (this.canWatch) new ResizeObserver(() => this.rxStale && this.renderRx()).observe(this.rxView);
 
     this.q("#proto-tx-clear")!.addEventListener("click", () => {
       this.txShow = [];
@@ -126,7 +138,7 @@ export class ModbusPanel implements ProtoController {
       t("protocol.f05"),
       `<span class="proto-lab">${t("protocol.slave")}</span><input class="proto-in" data-slave value="1" />
       <span class="proto-lab">${t("protocol.regAddr")}</span><input class="proto-in" data-addr value="1" />
-      <span class="proto-lab">${t("protocol.coilValue")}</span><input class="proto-in" data-value value="0" title="0=关 非0=开" />
+      <span class="proto-lab">${t("protocol.coilValue")}</span><input class="proto-in" data-value value="0" title="${t("protocol.coilValue.title")}" />
       <button class="primary proto-go" data-write="5">${t("protocol.send")}</button>
       <div class="proto-result" data-result>${t("protocol.empty")}</div>`,
     );
@@ -172,12 +184,13 @@ export class ModbusPanel implements ProtoController {
     btn.addEventListener("click", () => {
       const card = btn.closest(".proto-card") as HTMLElement;
       const res = card.querySelector<HTMLElement>("[data-result]")!;
-      const slave = this.readNum(card, "slave");
-      const start = this.readNum(card, "start");
-      const count = this.readNum(card, "count");
-      if (slave === null || start === null || count === null || count < 1) {
-        return this.showMsg(res, t("protocol.invalidInput"), true);
-      }
+      const slave = this.readSlave(card, res);
+      if (slave === null) return;
+      const start = this.readInt(card, "start", "protocol.regAddr", 0, 0xffff, res);
+      if (start === null) return;
+      const count = this.readInt(card, "count", "protocol.regCount", 1, func <= 2 ? MAX_READ_BITS : MAX_READ_REGS, res);
+      if (count === null) return;
+      if (start + count > 0x10000) return this.showMsg(res, t("protocol.pastEnd"), true);
       const frame = buildRead(slave, func, start, count);
       const fmt: ResultFmt = (r, reqCount) => {
         if (r.kind === "exception") return t("protocol.respErr", { code: `${r.code} ${exceptionText(r.code)}` });
@@ -185,7 +198,7 @@ export class ModbusPanel implements ProtoController {
         if (r.kind === "regs") return t("protocol.regsResult", { n: r.values.length, vals: r.values.join(", ") });
         return t("protocol.unexpected");
       };
-      this.doRequest(frame, func, count, res, fmt);
+      this.doRequest(frame, count, res, fmt);
     });
   }
 
@@ -195,10 +208,12 @@ export class ModbusPanel implements ProtoController {
     btn.addEventListener("click", () => {
       const card = btn.closest(".proto-card") as HTMLElement;
       const res = card.querySelector<HTMLElement>("[data-result]")!;
-      const slave = this.readNum(card, "slave");
-      const addr = this.readNum(card, "addr");
-      const val = this.readNum(card, "value");
-      if (slave === null || addr === null || val === null) return this.showMsg(res, t("protocol.invalidInput"), true);
+      const slave = this.readSlave(card, res);
+      if (slave === null) return;
+      const addr = this.readInt(card, "addr", "protocol.regAddr", 0, 0xffff, res);
+      if (addr === null) return;
+      const val = this.readInt(card, "value", "protocol.coilValue", 0, 0xffff, res);
+      if (val === null) return;
       const on = val !== 0;
       const frame = buildWriteCoil(slave, addr, on);
       const fmt: ResultFmt = (r) => {
@@ -206,7 +221,7 @@ export class ModbusPanel implements ProtoController {
         if (r.kind !== "write") return t("protocol.unexpected");
         return t("protocol.writeOk", { address: r.address, value: r.value === 0xff00 ? t("protocol.on") : t("protocol.off") });
       };
-      this.doRequest(frame, 5, 1, res, fmt);
+      this.doRequest(frame, 1, res, fmt);
     });
   }
 
@@ -215,18 +230,19 @@ export class ModbusPanel implements ProtoController {
     btn.addEventListener("click", () => {
       const card = btn.closest(".proto-card") as HTMLElement;
       const res = card.querySelector<HTMLElement>("[data-result]")!;
-      const slave = this.readNum(card, "slave");
-      const addr = this.readNum(card, "addr");
-      const val = this.readNum(card, "value");
-      if (slave === null || addr === null || val === null || val < 0 || val > 0xffff)
-        return this.showMsg(res, t("protocol.invalidInput"), true);
+      const slave = this.readSlave(card, res);
+      if (slave === null) return;
+      const addr = this.readInt(card, "addr", "protocol.regAddr", 0, 0xffff, res);
+      if (addr === null) return;
+      const val = this.readInt(card, "value", "protocol.regValue", 0, 0xffff, res);
+      if (val === null) return;
       const frame = buildWriteReg(slave, addr, val);
       const fmt: ResultFmt = (r) => {
         if (r.kind === "exception") return t("protocol.respErr", { code: `${r.code} ${exceptionText(r.code)}` });
         if (r.kind !== "write") return t("protocol.unexpected");
         return t("protocol.writeOk", { address: r.address, value: r.value ?? "?" });
       };
-      this.doRequest(frame, 6, 1, res, fmt);
+      this.doRequest(frame, 1, res, fmt);
     });
   }
 
@@ -235,8 +251,10 @@ export class ModbusPanel implements ProtoController {
     btn.addEventListener("click", () => {
       const card = btn.closest(".proto-card") as HTMLElement;
       const res = card.querySelector<HTMLElement>("[data-result]")!;
-      const slave = this.readNum(card, "slave");
-      const addr = this.readNum(card, "addr");
+      const slave = this.readSlave(card, res);
+      if (slave === null) return;
+      const addr = this.readInt(card, "addr", "protocol.regAddr", 0, 0xffff, res);
+      if (addr === null) return;
       const raw = card.querySelector<HTMLInputElement>("[data-values]")!.value;
       let values: number[];
       try {
@@ -244,14 +262,16 @@ export class ModbusPanel implements ProtoController {
       } catch {
         return this.showMsg(res, t("protocol.invalidInput"), true);
       }
-      if (slave === null || addr === null) return this.showMsg(res, t("protocol.invalidInput"), true);
+      if (values.length > MAX_WRITE_REGS)
+        return this.showMsg(res, t("protocol.range", { field: t("protocol.regCount"), min: 1, max: MAX_WRITE_REGS }), true);
+      if (addr + values.length > 0x10000) return this.showMsg(res, t("protocol.pastEnd"), true);
       const frame = buildWriteMulti(slave, addr, values);
       const fmt: ResultFmt = (r) => {
         if (r.kind === "exception") return t("protocol.respErr", { code: `${r.code} ${exceptionText(r.code)}` });
         if (r.kind !== "write") return t("protocol.unexpected");
         return t("protocol.writeMultiOk", { address: r.address, count: r.count ?? values.length });
       };
-      this.doRequest(frame, 0x10, values.length, res, fmt);
+      this.doRequest(frame, values.length, res, fmt);
     });
   }
 
@@ -290,11 +310,11 @@ export class ModbusPanel implements ProtoController {
   }
 
   // ── 请求 / 响应流水 ──
-  private doRequest(frame: Uint8Array, func: number, count: number, res: HTMLElement, fmt: ResultFmt): void {
+  private doRequest(frame: Uint8Array, count: number, res: HTMLElement, fmt: ResultFmt): void {
     if (!this.getConnected()) return this.showMsg(res, t("protocol.notConnected"), true);
     this.clearReqTimer();
     this.txLog(frame);
-    this.rxBus.setPending(func);
+    this.rxBus.setPending(pendingOf(frame));
     this.active = { el: res, fmt, count };
     this.reqTimer = window.setTimeout(() => {
       this.clearReqTimer();
@@ -328,7 +348,7 @@ export class ModbusPanel implements ProtoController {
   /** 协议页全局路由喂入原始流（仅活动协议消费解析） */
   onRaw(bytes: Uint8Array): void {
     // 展示缓冲（不消费）
-    this.rxShow.push(...Array.from(bytes));
+    this.rxShow.push(...bytes.subarray(-MAX_BUF));
     if (this.rxShow.length > MAX_BUF) this.rxShow.splice(0, this.rxShow.length - MAX_BUF);
     this.renderRx();
     // 解析缓冲（消费匹配帧）
@@ -359,10 +379,16 @@ export class ModbusPanel implements ProtoController {
   }
 
   // ── 工具 ──
-  private readNum(card: HTMLElement, key: string): number | null {
-    const el = card.querySelector<HTMLInputElement>(`[data-${key}]`);
-    if (!el) return null;
-    return parseNum(el.value);
+  /** 取一个整数输入；无效或越界时在结果行说明是哪一项、允许什么范围，并返回 null */
+  private readInt(card: HTMLElement, key: string, label: string, min: number, max: number, res: HTMLElement): number | null {
+    const n = parseNum(card.querySelector<HTMLInputElement>(`[data-${key}]`)!.value);
+    if (n !== null && n >= min && n <= max) return n;
+    this.showMsg(res, t("protocol.range", { field: t(label), min, max }), true);
+    return null;
+  }
+
+  private readSlave(card: HTMLElement, res: HTMLElement): number | null {
+    return this.readInt(card, "slave", "protocol.slave", 0, 255, res);
   }
 
   private showMsg(el: HTMLElement, msg: string, err: boolean): void {
@@ -378,7 +404,10 @@ export class ModbusPanel implements ProtoController {
     this.txView.scrollTop = this.txView.scrollHeight;
   }
 
+  /** 面板不可见时只记下，看得见了再画：整块重写几千字节，每来一批都做太贵 */
   private renderRx(): void {
+    this.rxStale = this.canWatch && !this.rxView.clientWidth;
+    if (this.rxStale) return;
     this.rxView.value = bytesToHexSpaced(Uint8Array.from(this.rxShow));
     this.rxView.scrollTop = this.rxView.scrollHeight;
   }

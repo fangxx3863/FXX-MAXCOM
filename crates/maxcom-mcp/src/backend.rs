@@ -38,8 +38,11 @@ pub trait Backend: Send + Sync + 'static {
         None
     }
 
-    /// 关闭会话并回收其线程与设备句柄
-    fn close_session(&self, id: &str);
+    /// 关闭会话，返回它是否已移除。
+    ///
+    /// AI 自建的会话：断开并移除。界面标签页的会话只断开：标签页还开着，移除会话会丢掉
+    /// 用户的设置与未保存的捕获，而界面上看不出来。
+    fn close_session(&self, id: &str) -> bool;
 
     /// 应用版本（`server_info` 展示用；默认取本 crate 版本）
     fn app_version(&self) -> String {
@@ -117,7 +120,7 @@ impl Backend for TestBackend {
         mgr
     }
 
-    fn close_session(&self, id: &str) {
+    fn close_session(&self, id: &str) -> bool {
         let taken = {
             let mut g = self.sessions.lock().unwrap();
             g.iter().position(|(s, _)| s == id).map(|i| g.remove(i))
@@ -126,5 +129,6 @@ impl Backend for TestBackend {
             // Drop 会 disconnect 并回收线程；显式 disconnect 让设备句柄在此刻就释放
             m.disconnect();
         }
+        true
     }
 }

@@ -168,6 +168,15 @@ emitAll({ connected: true, label: "HID 1234:5678", phase: "connected", kind: "hi
 await sleep(30);
 check("链路回填：HID 字段可见、串口字段隐藏", shown("#hid-report-id") && !shown("#refresh-ports"));
 
+// 链路正常但有状况（如目标停在断点）：说明原因、仍是已连接；解除后恢复原样
+const connText = () => visible()?.querySelector("#conn-label")?.textContent ?? "";
+emitAll({ connected: true, label: "RTT x#0", phase: "connected", kind: "hid", notice: "目标内核已暂停" });
+await sleep(30);
+check("状况提示：显示原因且仍为已连接", connText().includes("目标内核已暂停") && !!visible()?.querySelector("#conn-state.on"));
+emitAll({ connected: true, label: "RTT x#0", phase: "connected", kind: "hid" });
+await sleep(30);
+check("状况解除：提示消失", connText() === "RTT x#0");
+
 // 断开态不带 kind → 不回填：表单保留最后一次的类型，不闪回默认串口
 emitAll({ connected: false, label: "", phase: "disconnected", error: null });
 await sleep(30);

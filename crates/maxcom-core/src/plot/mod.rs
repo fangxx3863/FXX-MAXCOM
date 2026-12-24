@@ -1,172 +1,64 @@
 //! 绘图引擎（PLT，ADR-0015：订阅原始流，不经分包）。
 //!
 //! - [`format`]：数据格式配置 DTO（契约 plot-config.schema.json，R6）
-//! - [`parser`]：Simple Binary / ASCII 分隔解析器 + 数据错位跳过（INV-2 本地游标）
-//! - 环形缓冲用 `ringbuffer` crate；FFT（rustfft）按里程碑 M2 接入
+//! - [`parser`]：Simple Binary / ASCII / 自定义帧解析器 + 数据错位跳过（INV-2 本地游标）
+//! - [`store`]：绝对序号寻址的滚动缓冲与分包缓冲，min/max 分桶抽稀
+//! - [`buffer`]：以上三者的门面，引擎只与它打交道
+//!
+//! 频谱等运算由设备端完成后以「分包」发来（ADR-0025），本机只管画。
 
+pub mod ascii;
+pub mod ascii_line;
+pub mod buffer;
 pub mod format;
+pub mod number;
 pub mod parser;
+mod source;
+pub mod store;
+mod wire;
 
-use ringbuffer::RingBuffer;
+pub use store::ChannelMetrics;
+pub use wire::nullable_series;
 
 /// 单帧采样结果：各通道一个值
 pub type Frame = Vec<f64>;
 
-/// 通道环形缓冲 + 快照下采样。
-#[derive(Debug)]
-pub struct ChannelStore {
-    channels: Vec<ringbuffer::AllocRingBuffer<f64>>,
-    capacity: usize,
+/// 通道描述：名字与单位（无则为空串，前端回退 CHn）
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelInfo {
+    pub name: String,
+    pub unit: String,
 }
 
-impl ChannelStore {
-    pub fn new(channel_count: usize, capacity: usize) -> Self {
-        Self {
-            channels: (0..channel_count)
-                .map(|_| ringbuffer::AllocRingBuffer::new(capacity))
-                .collect(),
-            capacity,
-        }
-    }
-
-    pub fn channel_count(&self) -> usize {
-        self.channels.len()
-    }
-
-    pub fn push_frame(&mut self, frame: &[f64]) {
-        for (buf, v) in self.channels.iter_mut().zip(frame) {
-            buf.push(*v);
-        }
-    }
-
-    /// 整通道替换（ASCII 分包模式：一行 = 单通道完整样本序列，新包覆盖旧数据）
-    pub fn replace_channel(&mut self, ch: usize, data: &[f64]) {
-        if let Some(buf) = self.channels.get_mut(ch) {
-            buf.clear();
-            data.iter().for_each(|v| buf.push(*v));
-        }
-    }
-
-    /// 通道内最近样本数（各通道同步增长）
-    pub fn len(&self) -> usize {
-        self.channels
-            .first()
-            .map(ringbuffer::RingBuffer::len)
-            .unwrap_or(0)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// 取某通道全部样本（旧→新）。
-    pub fn series(&self, ch: usize) -> Vec<f64> {
-        self.channels[ch].to_vec()
-    }
-
-    /// 下采样到最多 `max_points` 点（等距抽稀），供前端渲染（50ms 轮询一次，天然背压为零）。
-    pub fn downsampled(&self, ch: usize, max_points: usize) -> Vec<f64> {
-        let data = self.series(ch);
-        if data.len() <= max_points || max_points == 0 {
-            return data;
-        }
-        let step = data.len() as f64 / max_points as f64;
-        (0..max_points)
-            .map(|i| data[(i as f64 * step) as usize])
-            .collect()
-    }
-
-    /// 通道实时统计指标（统计仪表盘 P4/PLT-T08）。
-    pub fn metrics(&self, ch: usize) -> Option<ChannelMetrics> {
-        let data = self.series(ch);
-        if data.is_empty() {
-            return None;
-        }
-        let n = data.len() as f64;
-        let mean = data.iter().sum::<f64>() / n;
-        let variance = data.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
-        let min = data.iter().cloned().fold(f64::INFINITY, f64::min);
-        let max = data.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let rms = (data.iter().map(|v| v * v).sum::<f64>() / n).sqrt();
-        Some(ChannelMetrics {
-            count: data.len(),
-            last: *data.last().unwrap(),
-            mean,
-            std: variance.sqrt(),
-            variance,
-            min,
-            max,
-            peak_to_peak: max - min,
-            rms,
-        })
-    }
-
-    pub fn clear(&mut self) {
-        for c in &mut self.channels {
-            c.clear();
-        }
-    }
+/// 解析产物。两种模式对应两种事件，存储层据此决定「追加」还是「整组替换」。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlotEvent {
+    /// 逐点：一行 = 各通道一个点，下标即通道号。
+    /// 行宽等于当时的通道数；变宽 = 新增通道（历史补 NaN），变窄 = 列结构已换。
+    Row(Frame),
+    /// 分包：一行 = 某个通道的一整组样本，整组替换该通道
+    Package { channel: usize, data: Vec<f64> },
+    /// 列结构已换：此后的行不再与已画的列对应，波形从头开始。
+    /// 单看行宽不够——减一列的同时又多出一个带名通道，行宽是不变的。
+    Relayout,
 }
 
-/// 单通道统计
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ChannelMetrics {
-    pub count: usize,
-    /// 当前值（缓冲内最新样本）
-    pub last: f64,
-    pub mean: f64,
-    pub std: f64,
-    pub variance: f64,
-    pub min: f64,
-    pub max: f64,
-    pub peak_to_peak: f64,
-    pub rms: f64,
+/// 解析预览：最近一行原文与识别结果，供用户核对「到底解析成了什么」
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinePreview {
+    /// 原文（已解码，过长截断）
+    pub raw: String,
+    pub fields: Vec<PreviewField>,
+    /// 本行是否出图
+    pub accepted: bool,
+    /// 未出图的原因代码（前端翻译），出图时为 None
+    pub reason: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn channel_store_ring_and_metrics() {
-        let mut store = ChannelStore::new(2, 4); // 容量 4：只留最近 4 帧
-        for i in 0..6u32 {
-            let i = f64::from(i);
-            store.push_frame(&[i, i * 10.0]);
-        }
-        assert_eq!(store.len(), 4);
-        assert_eq!(store.series(0), vec![2.0, 3.0, 4.0, 5.0]);
-        let m = store.metrics(0).unwrap();
-        assert!((m.mean - 3.5).abs() < 1e-9);
-        assert!((m.peak_to_peak - 3.0).abs() < 1e-9);
-        let ms: f64 = (4.0 + 9.0 + 16.0 + 25.0) / 4.0;
-        assert!((m.rms - ms.sqrt()).abs() < 1e-9);
-        assert!(store.metrics(0).is_some());
-    }
-
-    #[test]
-    fn downsample_keeps_shape() {
-        let mut store = ChannelStore::new(1, 100);
-        for i in 0..100u32 {
-            store.push_frame(&[f64::from(i)]);
-        }
-        let ds = store.downsampled(0, 10);
-        assert_eq!(ds.len(), 10);
-        assert_eq!(ds[0], 0.0);
-        assert_eq!(*ds.last().unwrap(), 90.0); // 等距抽稀：0,10,...,90
-                                               // 少于上限 → 原样
-        assert_eq!(store.downsampled(0, 200).len(), 100);
-    }
-
-    #[test]
-    fn clear_empties_store() {
-        let mut store = ChannelStore::new(1, 8);
-        store.push_frame(&[1.0]);
-        store.clear();
-        assert!(store.is_empty());
-    }
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PreviewField {
+    pub name: String,
+    /// 非有限值序列化为 null
+    pub value: Option<f64>,
+    pub unit: String,
 }

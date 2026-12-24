@@ -114,6 +114,18 @@ globalThis.__C = { resolveLogFmt, formatFullTs, formatTimeOnly, formatTsPrefix, 
   lcTxt.feed({ epoch_anchor_ms: 0, items: [{ ts_ms: 1, text: "hi", raw_hex: "68 69" }] });
   check("非HEX 捕获仍写 text", lcTxt.content() === "hi\n");
 
+  // 6.5) 停止时还没等到换行的末行（命令提示符等）不能丢；取内容是只读的，可重复、不影响后续
+  const lt = new C.LogCapture("relative");
+  lt.feed({ epoch_anchor_ms: 0, items: [{ ts_ms: 5, text: "cap1", raw_hex: "" }, { ts_ms: 9, text: "root@", raw_hex: "", partial: true }] });
+  lt.feed({ epoch_anchor_ms: 0, items: [{ ts_ms: 12, text: "dev:~# ", raw_hex: "", partial: true }] });
+  const tail = "+5ms".padEnd(12) + "cap1\n" + "+9ms".padEnd(12) + "root@dev:~# \n";
+  check("未结束的末行也写进文件", lt.content() === tail && lt.content() === tail && lt.count === 1);
+  // 重连：上一条链路的半行到此为止，不与新链路第一行粘在一起
+  lt.closeOpenLine();
+  lt.closeOpenLine();
+  lt.feed({ epoch_anchor_ms: 0, items: [{ ts_ms: 900, text: "U-Boot", raw_hex: "" }] });
+  check("重连后另起一行", lt.content() === tail + "+900ms".padEnd(12) + "U-Boot\n" && lt.count === 3);
+
   // 7) captureStem：名称(customName/制造商) + COM号 + 开始时间(ms)，中文/空格保留
   const st = new Date(2026, 7, 27, 12, 34, 56, 789).getTime();
   // 自定义标签页名 + COM号（保留 COM 前缀，不剥成裸号）

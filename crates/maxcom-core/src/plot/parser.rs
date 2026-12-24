@@ -1,10 +1,12 @@
-//! 帧解析器（PLT-T02/T03/T05）：Simple Binary + ASCII 分隔。
+//! 帧解析器（PLT-T02/T03/T05）：trait、构造入口、Simple Binary 与自定义帧。
+//! ASCII 见 [`super::ascii`]。
 //!
 //! INV-2：数据错位跳过只推进解析器本地游标（`skip_one`），不写回原始流。
 //! 解析为纯函数式推进（bytes → 采样帧），跨片段状态仅在缓冲区。
 
+use super::ascii::{AsciiConfig, AsciiParser};
 use super::format::{ByteOrder, DType, DataFormat};
-use super::Frame;
+use super::{ChannelInfo, Frame, LinePreview, PlotEvent};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
@@ -13,6 +15,9 @@ pub enum ParseError {
     Unsupported(String),
     #[error("channel_count must be >= 1")]
     BadChannelCount,
+    /// 定长载荷装不下整数个样本：永远解不出一帧，却会被看成链路坏帧
+    #[error("custom_frame: frame_length_not_multiple: {length} is not a multiple of {unit} bytes (channels x sample size)")]
+    FrameLength { length: usize, unit: usize },
 }
 
 /// 流式解析器：feed 原始字节，产出完整帧。
@@ -26,6 +31,41 @@ pub trait FrameParser: Send {
     /// ASCII 表头智能识别出的通道名（无则空）
     fn channel_names(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// 通道名 + 单位；默认只有名字
+    fn channels(&self) -> Vec<ChannelInfo> {
+        self.channel_names()
+            .into_iter()
+            .map(|name| ChannelInfo {
+                name,
+                unit: String::new(),
+            })
+            .collect()
+    }
+    /// 与 [`feed`](Self::feed) 相同的推进，但区分逐点与分包。默认：每帧都是逐点。
+    fn feed_events(&mut self, data: &[u8], out: &mut dyn FnMut(PlotEvent)) {
+        self.feed(data, &mut |f| out(PlotEvent::Row(f)));
+    }
+    /// 链路重连：丢弃半截数据重新对齐，但保留已识别的通道（下标不变，波形可接续）。
+    fn resync(&mut self) {
+        self.reset();
+    }
+    /// 数据中间缺了 `n` 字节，后面的从缺口之后接着来
+    fn skip_gap(&mut self, _n: u64) {
+        self.resync();
+        self.skip_partial();
+    }
+    /// 用户清空波形：忘掉已识别的通道，但**不动字节游标**——数据流没有断，
+    /// 丢掉手上的半帧会让无帧头的二进制流从此错位，也会把半行文本当成整行。
+    fn forget(&mut self) {}
+    /// 即将收到的数据从一行 / 一帧的中间开始：跳到下一个边界再解析。
+    /// 没有边界标记的二进制格式无从判断，不处理。
+    fn skip_partial(&mut self) {}
+    /// 即将收到的数据从一行的开头开始：首行不必再怀疑是残行
+    fn trust_first_line(&mut self) {}
+    /// 最近一行的解析预览（仅文本格式）
+    fn preview(&self) -> Option<LinePreview> {
+        None
     }
 }
 
@@ -45,6 +85,7 @@ pub fn make_parser(fmt: &DataFormat) -> Result<Box<dyn FrameParser>, ParseError>
                 dtype: *dtype,
                 big_endian: *byte_order == ByteOrder::Big,
                 buf: Vec::new(),
+                skip: 0,
                 errors: 0,
             }))
         }
@@ -53,28 +94,12 @@ pub fn make_parser(fmt: &DataFormat) -> Result<Box<dyn FrameParser>, ParseError>
             filter_prefix,
             split,
             channel_count,
-        } => {
-            // channel_count == 0 表示自动：首条有效行锁定列数；
-            // 其后列数变更经去抖换锁（连续 ASCII_RELOCK_STREAK 条同宽行），固定列数模式则始终按坏行跳过
-            if delimiter.is_empty() {
-                return Err(ParseError::Unsupported(
-                    "ascii_delimited: empty delimiter".into(),
-                ));
-            }
-            Ok(Box::new(AsciiDelimitedParser {
-                delimiter: delimiter.clone(),
-                prefix: filter_prefix.clone(),
-                channel_count: *channel_count as usize,
-                auto: *channel_count == 0,
-                relock_width: 0,
-                relock_streak: 0,
-                pending: String::new(),
-                errors: 0,
-                split: *split,
-                names: Vec::new(),
-                names_locked: false,
-            }))
-        }
+        } => Ok(Box::new(AsciiParser::new(AsciiConfig {
+            delimiter: delimiter.clone(),
+            filter_prefix: filter_prefix.clone(),
+            split: *split,
+            channel_count: *channel_count as usize,
+        }))),
         DataFormat::CustomFrame {
             frame_header,
             frame_tail: _, // 帧尾暂不参与解析（SerialPlot 风格仅帧头+长度+校验）
@@ -98,6 +123,10 @@ pub fn make_parser(fmt: &DataFormat) -> Result<Box<dyn FrameParser>, ParseError>
                     return Err(ParseError::Unsupported(
                         "custom_frame: zero frame_length".into(),
                     ));
+                }
+                let (length, unit) = (*n as usize, *channel_count as usize * dtype.size());
+                if !length.is_multiple_of(unit) {
+                    return Err(ParseError::FrameLength { length, unit });
                 }
             }
             if matches!(checksum, crate::plot::format::Checksum::Crc16) {
@@ -138,6 +167,8 @@ pub struct SimpleBinaryParser {
     dtype: DType,
     big_endian: bool,
     buf: Vec<u8>,
+    /// 还要跳过几个尚未收到的字节：数据恰好停在帧边界时，缓冲里没有东西可跳
+    skip: usize,
     errors: u64,
 }
 
@@ -156,7 +187,9 @@ impl SimpleBinaryParser {
 
 impl FrameParser for SimpleBinaryParser {
     fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(Frame)) {
-        self.buf.extend_from_slice(data);
+        let skipped = self.skip.min(data.len());
+        self.skip -= skipped;
+        self.buf.extend_from_slice(&data[skipped..]);
         while self.buf.len() >= self.frame_size {
             let frame: Vec<u8> = self.buf.drain(..self.frame_size).collect();
             out(self.decode_frame(&frame));
@@ -164,13 +197,23 @@ impl FrameParser for SimpleBinaryParser {
     }
 
     fn skip_one(&mut self) {
-        if !self.buf.is_empty() {
+        if self.buf.is_empty() {
+            self.skip += 1;
+        } else {
             self.buf.remove(0);
         }
     }
 
+    /// 没有边界标记可找，但缺多少是知道的：算出下一帧从哪开始，对齐不丢
+    fn skip_gap(&mut self, n: u64) {
+        let due = self.skip as i64 - self.buf.len() as i64 - n as i64;
+        self.skip = due.rem_euclid(self.frame_size as i64) as usize;
+        self.buf.clear();
+    }
+
     fn reset(&mut self) {
         self.buf.clear();
+        self.skip = 0;
     }
 
     fn error_count(&self) -> u64 {
@@ -198,184 +241,6 @@ fn read_scalar(bytes: &[u8], dtype: DType, big_endian: bool) -> f64 {
         DType::F32 => f32::from_le_bytes(bytes[..4].try_into().unwrap()) as f64,
         DType::F64 if big_endian => f64::from_be_bytes(bytes.try_into().unwrap()),
         DType::F64 => f64::from_le_bytes(bytes.try_into().unwrap()),
-    }
-}
-
-/// ASCII 分隔：按行解析，行内按分隔符拆列；可选过滤前缀；坏行跳过计数。
-pub struct AsciiDelimitedParser {
-    delimiter: String,
-    prefix: Option<String>,
-    /// 当前锁定列数（自动模式下随数据变更经去抖换锁更新）
-    channel_count: usize,
-    /// 是否自动列数模式（构造时 channel_count == 0）
-    auto: bool,
-    /// 自动模式换锁去抖：候选列宽与已连续命中条数
-    relock_width: usize,
-    relock_streak: u32,
-    pending: String,
-    errors: u64,
-    /// 行内拆分用途（分通道 / 分包）
-    split: crate::plot::format::AsciiSplit,
-    /// 表头智能识别的通道名（首条含字母的非数字行，剔除数字/标点）
-    names: Vec<String>,
-    names_locked: bool,
-}
-
-/// 自动模式列数变更去抖阈值：连续 N 条同宽有效行才换锁
-/// （单条/偶发噪声不清空缓冲；设备中途改输出协议几条内跟上）
-const ASCII_RELOCK_STREAK: u32 = 5;
-
-impl AsciiDelimitedParser {
-    fn parse_line(&mut self, line: &str, out: &mut dyn FnMut(Frame)) {
-        let line = line.trim();
-        if line.is_empty() {
-            return;
-        }
-        if let Some(p) = &self.prefix {
-            let Some(rest) = line.strip_prefix(p.as_str()) else {
-                return;
-            };
-            let rest = rest.trim_start();
-            self.emit(rest, out);
-        } else {
-            self.emit(line, out);
-        }
-    }
-
-    fn emit(&mut self, body: &str, out: &mut dyn FnMut(Frame)) {
-        let segs: Vec<&str> = body.split(self.delimiter.as_str()).collect();
-        // 纯表头行识别：自动模式、尚未出数据、未锁定；所有段均无数字且含字母
-        // （"vol,tmp" → 名字 [vol,tmp]；带数字的行不走这里，走下方标签值提取）
-        if self.auto && self.channel_count == 0 && !self.names_locked {
-            let has_letter = segs.iter().any(|sg| sg.chars().any(|c| c.is_alphabetic()));
-            let no_number = segs.iter().all(|sg| extract_number(sg).is_none());
-            let header_shape =
-                matches!(self.split, crate::plot::format::AsciiSplit::Channel) || segs.len() == 1;
-            if header_shape && has_letter && no_number {
-                self.names = segs.iter().map(|sg| clean_name(sg)).collect();
-                self.names_locked = true;
-                return; // 表头行不出帧、不计错误
-            }
-        }
-        // 数值提取：分通道模式容忍"标签+数值"混写（vol: 123 → 123，字母部分作通道名）；
-        // 分包模式严格要求数字（整行是样本数组）
-        let (vals, seg_names): (Vec<f64>, Vec<String>) =
-            if matches!(self.split, crate::plot::format::AsciiSplit::Channel) {
-                let mut vals: Vec<f64> = Vec::new();
-                let mut names: Vec<String> = Vec::new();
-                for sg in &segs {
-                    let t = sg.trim();
-                    if t.is_empty() {
-                        continue; // 行尾多余分隔符等空段
-                    }
-                    match extract_number(t) {
-                        Some(v) => {
-                            vals.push(v);
-                            names.push(clean_name(sg));
-                        }
-                        None => {
-                            self.errors += 1; // 有内容但无数值 → 坏行
-                            return;
-                        }
-                    }
-                }
-                (vals, names)
-            } else {
-                (
-                    segs.iter()
-                        .filter_map(|sg| sg.trim().parse::<f64>().ok())
-                        .collect(),
-                    Vec::new(),
-                )
-            };
-        if vals.is_empty() {
-            self.errors += 1;
-            return;
-        }
-        // 名字学习：先按本次列数对齐长度（无标签列留空占位，前端回退 CHn），
-        // 再把带字母标签的列写入对应下标
-        if seg_names.len() > self.names.len() {
-            self.names.resize(seg_names.len(), String::new());
-        }
-        for (i, n) in seg_names.iter().enumerate() {
-            if n.is_empty() {
-                continue;
-            }
-            self.names[i] = n.clone();
-        }
-        if !self.auto {
-            if vals.len() != self.channel_count {
-                self.errors += 1; // 坏行：列数不齐，跳过
-                return;
-            }
-            out(vals);
-            return;
-        }
-        // 自动模式
-        let w = vals.len();
-        if self.channel_count == 0 {
-            // 首条有效行：立即锁定列数（避免上电初期的行被当噪声）
-            self.channel_count = w;
-            self.relock_width = 0;
-            self.relock_streak = 0;
-            out(vals);
-            return;
-        }
-        if w == self.channel_count {
-            self.relock_streak = 0; // 回到当前列数，去抖计数清零
-            out(vals);
-            return;
-        }
-        // 列数变化：连续 ASCII_RELOCK_STREAK 条同宽有效行才换锁，期间按坏行跳过
-        if w == self.relock_width {
-            self.relock_streak += 1;
-        } else {
-            self.relock_width = w;
-            self.relock_streak = 1;
-        }
-        if self.relock_streak < ASCII_RELOCK_STREAK {
-            self.errors += 1;
-            return;
-        }
-        self.channel_count = w; // 换锁；本条即以新列宽出帧
-        self.relock_width = 0;
-        self.relock_streak = 0;
-        out(vals);
-    }
-}
-
-impl FrameParser for AsciiDelimitedParser {
-    fn channel_names(&self) -> Vec<String> {
-        self.names.clone()
-    }
-
-    fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(Frame)) {
-        // 逐字节安全追加（串口可能切断多字节边界；ASCII 场景按 lossy 处理）
-        self.pending.push_str(&String::from_utf8_lossy(data));
-        while let Some(pos) = self.pending.find(['\n', '\r']) {
-            let line: String = self.pending.drain(..=pos).collect();
-            let line = line.trim_end_matches(['\n', '\r']);
-            self.parse_line(line, out);
-        }
-    }
-
-    fn skip_one(&mut self) {
-        // ASCII 无对齐概念：丢弃缓冲首字符
-        self.pending.remove(0);
-    }
-
-    fn reset(&mut self) {
-        self.pending.clear();
-        // 自动模式连锁定状态一起复位：reset 语义 = 回到首帧重新探测
-        if self.auto {
-            self.channel_count = 0;
-            self.relock_width = 0;
-            self.relock_streak = 0;
-        }
-    }
-
-    fn error_count(&self) -> u64 {
-        self.errors
     }
 }
 
@@ -438,17 +303,13 @@ impl CustomFrameParser {
                 let n = self.buf[body_start] as usize;
                 if n == 0 || !n.is_multiple_of(unit) {
                     self.errors += 1;
-                    self.buf.drain(..body_start); // 连同帧头丢弃，重新同步
+                    // 只跳 1 字节：帧头自己会重叠时（AA AA），真正的帧头可能从下一个字节开始
+                    self.buf.drain(..1);
                     return Err(());
                 }
                 (body_start + 1, n)
             }
         };
-        if payload_len % unit != 0 {
-            self.errors += 1;
-            self.buf.drain(..body_start);
-            return Err(());
-        }
         // 3. 凑齐整帧（含可选校验字节）
         let total = payload_start + payload_len + self.checksum_len();
         if self.buf.len() < total {
@@ -482,59 +343,6 @@ impl CustomFrameParser {
         }
         Ok(frames)
     }
-}
-
-/// 从段中提取首个数值（容忍标签/单位混写）："vol: 123"→123、"tmp456"→456、
-/// "bar-123"→-123、"2.4A"→2.4、"1e-3"→0.001、".5"→0.5；无数字返回 None
-fn extract_number(seg: &str) -> Option<f64> {
-    let chars: Vec<char> = seg.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let mut j = i;
-        if chars[j] == '+' || chars[j] == '-' {
-            j += 1;
-        }
-        let mantissa = j;
-        while j < chars.len() && chars[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j < chars.len() && chars[j] == '.' {
-            j += 1;
-            while j < chars.len() && chars[j].is_ascii_digit() {
-                j += 1;
-            }
-        }
-        if j == mantissa {
-            i += 1; // 当前字符不是数字起点
-            continue;
-        }
-        // 指数部分（e/E ± 数字齐全才纳入）
-        if j < chars.len() && (chars[j] == 'e' || chars[j] == 'E') {
-            let mut k = j + 1;
-            if k < chars.len() && (chars[k] == '+' || chars[k] == '-') {
-                k += 1;
-            }
-            let exp_digits = k;
-            while k < chars.len() && chars[k].is_ascii_digit() {
-                k += 1;
-            }
-            if k > exp_digits {
-                j = k;
-            }
-        }
-        let text: String = chars[i..j].iter().collect();
-        return text.parse::<f64>().ok();
-    }
-    None
-}
-
-/// 表头名清洗：只保留字母/空格/下划线，压缩空白（剔除数字与标点）
-fn clean_name(s: &str) -> String {
-    let filtered: String = s
-        .chars()
-        .filter(|c| c.is_alphabetic() || c.is_whitespace() || *c == '_')
-        .collect();
-    filtered.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 在 hay 中查找 needle 首次出现位置
@@ -672,19 +480,22 @@ mod tests {
             channel_count: 0,
         })
         .unwrap();
-        // 首行锁定 2 列
+        // 两行同宽才算锁定：单独的首行可能只是残行
         assert_eq!(
-            collect(p.as_mut(), b"123,456\r\n"),
-            vec![vec![123.0, 456.0]]
+            collect(p.as_mut(), b"123,456\r\n124,457\r\n"),
+            vec![vec![123.0, 456.0], vec![124.0, 457.0]]
         );
-        // 换 3 列：前 ASCII_RELOCK_STREAK-1 条按坏行丢弃
-        let n = collect(p.as_mut(), b"1,2,3\n1,2,3\n1,2,3\n1,2,3\n").len();
-        assert_eq!((n, p.error_count()), (0, 4));
-        // 第 5 条同宽 → 换锁并以新列宽出帧；会话层据此重建 store（自动扩图）
-        assert_eq!(collect(p.as_mut(), b"7,8,9\n"), vec![vec![7.0, 8.0, 9.0]]);
+        // 换 3 列：前 19 条暂按坏行记
+        let n = collect(p.as_mut(), "1,2,3\n".repeat(19).as_bytes()).len();
+        assert_eq!((n, p.error_count()), (0, 19));
+        // 第 20 条同宽 → 换锁，攒下的行一并补画，不再算坏行
+        let rows = collect(p.as_mut(), b"7,8,9\n");
+        assert_eq!((rows.len(), p.error_count()), (20, 0));
+        assert_eq!(rows[0], vec![1.0, 2.0, 3.0]);
+        assert_eq!(rows[19], vec![7.0, 8.0, 9.0]);
         // 换锁后旧宽度又成坏行
         assert!(collect(p.as_mut(), b"9,9\n").is_empty());
-        assert_eq!(p.error_count(), 5);
+        assert_eq!(p.error_count(), 1);
     }
 
     #[test]
@@ -696,7 +507,7 @@ mod tests {
             channel_count: 0,
         })
         .unwrap();
-        assert_eq!(collect(p.as_mut(), b"1,2\n"), vec![vec![1.0, 2.0]]);
+        assert_eq!(collect(p.as_mut(), b"1,2\n1,2\n").len(), 2);
         // 3/4 列交替抖动：宽度不连续命中，永不换锁，全部按坏行丢弃
         let frames = collect(p.as_mut(), b"1,2,3\n1,2,3,4\n1,2,3\n1,2,3,4\n1,2,3\n");
         assert!(frames.is_empty());
@@ -720,8 +531,10 @@ mod tests {
         assert_eq!(p.error_count(), 0);
         assert_eq!(
             p.channel_names(),
-            vec!["Voltage V".to_string(), "Amp A".to_string()]
+            vec!["Voltage".to_string(), "Amp".to_string()]
         );
+        let units: Vec<String> = p.channels().into_iter().map(|c| c.unit).collect();
+        assert_eq!(units, vec!["V".to_string(), "A".to_string()]);
         // 后续纯数字行正常出帧（列数已锁定）
         let frames = collect(p.as_mut(), b"12.5, 3.3\n");
         assert_eq!(frames, vec![vec![12.5, 3.3]]);
@@ -797,9 +610,9 @@ mod tests {
             channel_count: 0,
         })
         .unwrap();
-        // 数值扫描边界：指数、前导点、显式正负号；"0x1F" 只取到十进制前缀 0（不支持十六进制）
+        // 数值扫描边界：指数、前导点、显式正负号；0x 十六进制
         let frames = collect(p.as_mut(), b"a 1e-3, b +.5, c -2., d 0x1F\n");
-        assert_eq!(frames, vec![vec![0.001, 0.5, -2.0, 0.0]]);
+        assert_eq!(frames, vec![vec![0.001, 0.5, -2.0, 31.0]]);
         // 有内容但无数值的段 → 坏行计错误
         assert!(collect(p.as_mut(), b"1,abc\n").is_empty());
         assert_eq!(p.error_count(), 1);
@@ -919,6 +732,56 @@ mod tests {
         let mut got = Vec::new();
         p.feed(&[0xBB, 0x07], &mut |f| got.push(f));
         assert_eq!(got, vec![vec![7.0]], "半截帧头应在下一片段补齐后出帧");
+    }
+
+    fn custom(header: &str, length: Option<u32>, channels: u32) -> DataFormat {
+        DataFormat::CustomFrame {
+            frame_header: header.into(),
+            frame_tail: None,
+            frame_length: length,
+            dtype: DType::I16,
+            byte_order: ByteOrder::Little,
+            checksum: crate::plot::format::Checksum::None,
+            channel_count: channels,
+        }
+    }
+
+    /// 装不下整数个样本的帧长永远画不出东西，配置时就说清楚
+    #[test]
+    fn custom_frame_length_must_hold_whole_samples() {
+        for (length, channels, ok) in [(1, 1, false), (6, 2, false), (2, 1, true), (8, 2, true)] {
+            match make_parser(&custom("AA BB", Some(length), channels)) {
+                Ok(_) => assert!(ok, "{length} {channels}"),
+                Err(e) => {
+                    assert!(!ok, "{length} {channels}");
+                    let text = e.to_string();
+                    assert!(text.contains("frame_length_not_multiple"), "{text}");
+                }
+            }
+        }
+    }
+
+    /// 帧头自身重叠（`AA AA`）时，前面多出一个相同的字节不能吃掉后面的好帧
+    #[test]
+    fn custom_frame_survives_a_stray_header_byte() {
+        for (header, stray) in [
+            ("AA AA", &[0xAAu8][..]),
+            ("FF FF FF", &[0xFF]),
+            ("55 AA 55", &[0x55, 0xAA]),
+        ] {
+            let mut p = make_parser(&custom(header, None, 2)).unwrap();
+            let head: Vec<u8> = header
+                .split(' ')
+                .map(|h| u8::from_str_radix(h, 16).unwrap())
+                .collect();
+            let mut bytes = stray.to_vec();
+            for v in 1..=3u8 {
+                bytes.extend(&head);
+                bytes.extend([4, v, 0, 9, 0]);
+            }
+            let frames = collect(p.as_mut(), &bytes);
+            assert_eq!(frames, [[1.0, 9.0], [2.0, 9.0], [3.0, 9.0]], "{header}");
+        }
     }
 
     #[test]

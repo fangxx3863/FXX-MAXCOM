@@ -12,18 +12,24 @@
 //! 认证优先级：显式密码（若提供）→ `~/.ssh` 下常用私钥。
 //! 通道就绪后，读端按 50ms 心跳节拍返回 `Ok(0)`（会话引擎判断空闲/存活）。
 
-use super::{ConnPair, TransportRead, TransportWrite};
+use super::pace::{CloseOnDrop, Pacer, POLL, STALL_LIMIT};
+use super::{net, ConnPair, TransportRead, TransportWrite};
 use russh::client;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
-use russh::{Channel, ChannelId, ChannelMsg};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::runtime::Runtime;
 
 const READ_TIMEOUT_MS: u64 = 50;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// 发送窗口用尽时，隔多久再看一眼对端有没有腾出空间
+const WINDOW_TICK: Duration = Duration::from_millis(5);
 
 const KEY_NAMES: &[&str] = &["id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"];
 
@@ -56,23 +62,45 @@ pub fn open(
     password: &str,
     cols: Option<u16>,
     rows: Option<u16>,
+    cancel: &AtomicBool,
 ) -> io::Result<ConnPair> {
     if username.trim().is_empty() {
         return Err(io::Error::other("SSH 用户名不能为空"));
     }
 
-    let rt = Arc::new(tokio::runtime::Runtime::new().map_err(io::Error::other)?);
+    // 解析放在共用的常驻 runtime 上：系统解析跑在阻塞线程里、无法中断，而销毁 runtime
+    // 要等这种线程退出 —— 放在下面那个随连接销毁的 runtime 里，DNS 不通时取消就不灵了。
+    let start = Instant::now();
+    let addrs = net::block_on(net::cancellable(
+        cancel,
+        CONNECT_TIMEOUT,
+        "解析主机超时",
+        net::resolve(host, port),
+    ))??;
+    let left = CONNECT_TIMEOUT.saturating_sub(start.elapsed());
 
-    let host_own = host.to_string();
+    let rt = Runtime::new()?;
     let user_own = username.to_string();
     let pass_own = password.to_string();
 
     // 连接 + 认证 + 建通道整体跑在一个多线程 runtime 里；用 block_on 把异步收敛回同步。
     // 注意：`tokio::time::timeout` 必须在进入 runtime 上下文后再构造（否则报 no reactor running）。
-    let channel = rt.block_on(async move {
-        tokio::time::timeout(CONNECT_TIMEOUT, async move {
+    let opened = rt.block_on(async move {
+        net::cancellable(cancel, left, "SSH 连接超时", async move {
             let config = Arc::new(client::Config::default());
-            let mut session = client::connect(config, (host_own.as_str(), port), Handler)
+            let stream = net::dial(&addrs).await?;
+            // russh 在同一事件循环中读包和冲刷成批的写入。Windows 上默认 TCP
+            // 接收缓冲可能只有 64 KiB，双向大流量时两端会同时堵在写入，读不到
+            // 对方的窗口更新。留出一个通道接收窗口和封包余量，不下调更大的缓冲。
+            #[cfg(windows)]
+            {
+                let socket = socket2::SockRef::from(&stream);
+                let capacity = 2 * config.window_size as usize;
+                if socket.recv_buffer_size().is_ok_and(|n| n < capacity) {
+                    let _ = socket.set_recv_buffer_size(capacity);
+                }
+            }
+            let mut session = client::connect_stream(config, stream, Handler)
                 .await
                 .map_err(|e| io::Error::other(format!("SSH 握手失败: {e}")))?;
 
@@ -107,22 +135,36 @@ pub fn open(
             Ok::<_, io::Error>(channel)
         })
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SSH 连接超时"))?
-    })?;
-
-    let sh = Arc::new(Mutex::new(channel));
-
-    let read: Box<dyn TransportRead> = Box::new(SshRead {
-        ch: sh.clone(),
-        rt: rt.clone(),
-        pending: Vec::new(),
     });
-    let write: Box<dyn TransportWrite> = Box::new(SshWrite { ch: sh, rt });
+    let channel = match opened {
+        Ok(c) => c,
+        Err(e) => {
+            rt.shutdown_background(); // 失败 / 取消要立刻返回，不等残留任务
+            return Err(e);
+        }
+    };
 
+    // 读写各持一半、互不加锁：写端等发送窗口时，读端必须照常收 ——
+    // 对端往往正是因为它的输出没人收，才不去读我们发的数据。
+    let (rx, tx) = channel.split();
+    let rt = Arc::new(rt);
+    let (pacer, open) = Pacer::new(STALL_LIMIT, "远端程序未读取输入");
+    let broken = Arc::new(AtomicBool::new(false));
     Ok(ConnPair {
-        read,
-        write,
-        label: format!("SSH {username}@{host}:{port}"),
+        read: Box::new(SshRead {
+            rx,
+            rt: rt.clone(),
+            pending: Vec::new(),
+            broken: broken.clone(),
+            _open: open,
+        }),
+        write: Box::new(SshWrite {
+            tx,
+            rt,
+            pacer,
+            broken,
+        }),
+        label: format!("SSH {username}@{}", net::display_addr(host, port)),
     })
 }
 
@@ -186,19 +228,16 @@ fn home_dir() -> Option<PathBuf> {
     }
 }
 
-struct SshRead<S>
-where
-    S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static,
-{
-    ch: Arc<Mutex<Channel<S>>>,
-    rt: Arc<tokio::runtime::Runtime>,
+struct SshRead {
+    rx: ChannelReadHalf,
+    rt: Arc<Runtime>,
     pending: Vec<u8>,
+    /// 写端发现底层连接已不再搬运数据，见 [`SshWrite::transmit`]
+    broken: Arc<AtomicBool>,
+    _open: CloseOnDrop,
 }
 
-impl<S> TransportRead for SshRead<S>
-where
-    S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static,
-{
+impl TransportRead for SshRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if !self.pending.is_empty() {
             let n = self.pending.len().min(buf.len());
@@ -206,12 +245,17 @@ where
             self.pending.drain(..n);
             return Ok(n);
         }
+        if self.broken.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "SSH 连接长时间发不出数据，链路已不可用",
+            ));
+        }
 
-        let ch = self.ch.clone();
-        let rx = self.rt.handle().block_on(async move {
-            let mut ch = ch.lock().await;
+        let rx = &mut self.rx;
+        let got = self.rt.block_on(async move {
             loop {
-                match tokio::time::timeout(Duration::from_millis(READ_TIMEOUT_MS), ch.wait()).await
+                match tokio::time::timeout(Duration::from_millis(READ_TIMEOUT_MS), rx.wait()).await
                 {
                     Ok(Some(ChannelMsg::Data { data })) => return Rx::Data(data.to_vec()),
                     Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
@@ -225,7 +269,7 @@ where
             }
         });
 
-        match rx {
+        match got {
             Rx::Data(data) => {
                 let n = data.len().min(buf.len());
                 buf[..n].copy_from_slice(&data[..n]);
@@ -243,38 +287,76 @@ where
     }
 }
 
-struct SshWrite<S>
-where
-    S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static,
-{
-    ch: Arc<Mutex<Channel<S>>>,
-    rt: Arc<tokio::runtime::Runtime>,
+type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), russh::Error>> + Send + 'a>>;
+
+struct SshWrite {
+    tx: ChannelWriteHalf<client::Msg>,
+    rt: Arc<Runtime>,
+    pacer: Pacer,
+    broken: Arc<AtomicBool>,
 }
 
-impl<S> TransportWrite for SshWrite<S>
-where
-    S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static,
-{
+impl SshWrite {
+    /// 按 `next(已写)` 给出的 (字节数, 发送动作) 逐段发出；返回 `None` 表示窗口已用尽。
+    ///
+    /// 只等窗口而超时：远端程序不读输入，SSH 通道本身完好，链路保留。
+    /// 卡在发送动作里超时：底层连接已搬不动数据，且该段可能要永远悬着，按掉线处理。
+    fn transmit<'a, F>(
+        &'a mut self,
+        len: usize,
+        next: impl Fn(&'a ChannelWriteHalf<client::Msg>, usize) -> F,
+    ) -> io::Result<()>
+    where
+        F: Future<Output = Option<(usize, SendFuture<'a>)>>,
+    {
+        let (tx, rt) = (&self.tx, &self.rt);
+        let mut inflight: Option<(usize, SendFuture<'a>)> = None;
+        let res = self.pacer.run(len, |at| {
+            rt.block_on(async {
+                if inflight.is_none() {
+                    inflight = next(tx, at).await;
+                }
+                let Some((n, fut)) = &mut inflight else {
+                    tokio::time::sleep(WINDOW_TICK).await;
+                    return Ok(0);
+                };
+                let Ok(done) = tokio::time::timeout(POLL, fut).await else {
+                    return Ok(0);
+                };
+                let n = *n;
+                inflight = None;
+                done.map(|()| n).map_err(io::Error::other)
+            })
+        });
+        if res.is_err() && inflight.is_some() {
+            self.broken.store(true, Ordering::Relaxed);
+        }
+        res.map_err(|e| e.source)
+    }
+}
+
+impl TransportWrite for SshWrite {
+    fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.pacer.set_cancel(cancel);
+    }
+
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         let bytes = bytes::Bytes::copy_from_slice(data);
-        let ch = self.ch.clone();
-        self.rt
-            .handle()
-            .block_on(async move {
-                let ch = ch.lock().await;
-                ch.data_bytes(bytes).await
-            })
-            .map_err(io::Error::other)
+        self.transmit(data.len(), |tx, at| {
+            let rest = bytes.slice(at..);
+            async move {
+                // 不超过当前窗口：发送动作因此不会再停下来等窗口，进度始终是准的
+                let n = tx.writable_packet_size().await.min(rest.len());
+                let send: SendFuture = Box::pin(tx.data_bytes(rest.slice(..n)));
+                (n > 0).then_some((n, send))
+            }
+        })
     }
 
     fn resize_pty(&mut self, cols: u16, rows: u16) -> io::Result<()> {
-        let ch = self.ch.clone();
-        self.rt
-            .handle()
-            .block_on(async move {
-                let ch = ch.lock().await;
-                ch.window_change(cols as u32, rows as u32, 0, 0).await
-            })
-            .map_err(io::Error::other)
+        self.transmit(1, |tx, _| async move {
+            let send: SendFuture = Box::pin(tx.window_change(cols.into(), rows.into(), 0, 0));
+            Some((1, send))
+        })
     }
 }

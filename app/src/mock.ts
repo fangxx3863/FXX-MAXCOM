@@ -5,11 +5,13 @@
 // 事件经全局 hub 分发并携带 session 标签，与真实后端的事件路由形态一致。
 
 import type {
-  ChannelMetrics, ConnConfig, ConnKind, ConnState, DataFormat, EntriesBatch, HidDeviceInfo,
-  ModemProtocol, PlotSnapshotDto, PortInfo, SendPayload, StatsSnapshot, UsbDeviceInfo,
+  ConnConfig, ConnKind, ConnState, DataFormat, EntriesBatch, HidDeviceInfo,
+  ModemProtocol, PlotCsvQuery, PlotSnapshotDto, PlotViewDto, PlotViewQuery, PortInfo, SendPayload, StatsSnapshot, UsbDeviceInfo,
 } from "./types";
 import type { ColoredSegment } from "./types";
+import { LogCapture, downloadTextFile, type ResolvedLogFmt } from "./capture";
 import { t } from "./i18n";
+import { MockPlot } from "./mockplot";
 
 type Listener<T> = (payload: T) => void;
 
@@ -30,12 +32,23 @@ export interface MockApi {
   setPlotFormat(fmt: DataFormat): Promise<void>;
   setPlotBuffer(capacity: number): Promise<void>;
   plotSnapshot(maxPoints: number): Promise<PlotSnapshotDto>;
+  plotView(q: PlotViewQuery): Promise<PlotViewDto>;
+  plotHold(on: boolean): Promise<void>;
+  plotClear(): Promise<void>;
+  plotSkipByte(): Promise<void>;
+  plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
   setDtr(on: boolean): Promise<void>;
   setRts(on: boolean): Promise<void>;
   setAutoReconnect(on: boolean): Promise<void>;
   startCapture(): Promise<void>;
   saveCapture(path: string): Promise<number>;
+  cancelCapture(): Promise<void>;
   captureState(): Promise<[boolean, number, number]>;
+  startLogCapture(fmt: ResolvedLogFmt, hex: boolean): Promise<void>;
+  setLogCaptureHex(hex: boolean): Promise<void>;
+  saveLogCapture(path: string): Promise<number>;
+  cancelLogCapture(): Promise<void>;
+  logCaptureState(): Promise<[boolean, number, number]>;
 }
 
 const DEMO_PORTS: PortInfo[] = [
@@ -134,8 +147,8 @@ class MockBackend implements MockApi {
   private txWindow: Array<[number, number]> = [];
   private errors = 0;
 
-  private channels = 1;
-  private points = 0;
+  /** 演示波形（回归脚本也用它推进数据，见 main.ts 的 __MAXCOM_PLOT_PROBE__） */
+  readonly plot = new MockPlot();
   private captureBuf: number[] = [];
   private filters: Array<{ pattern: string; action: string; enabled: boolean }> = [];
 
@@ -164,7 +177,7 @@ class MockBackend implements MockApi {
             : config.type === "hid"
               ? `HID ${hex(config.vid)}:${hex(config.pid)}`
               : t("conn.label.net", {
-                  proto: config.type === "tcp_client" ? "TCP" : "UDP",
+                  proto: { tcp_client: "TCP", udp_client: "UDP", ssh: "SSH", telnet: "Telnet" }[config.type],
                   host: config.host,
                   port: config.port,
                 });
@@ -284,19 +297,69 @@ class MockBackend implements MockApi {
     return [this.capturing, this.captureBuf.length, 0];
   }
 
+  private logCapture: LogCapture | null = null;
+
+  async startLogCapture(fmt: ResolvedLogFmt, hex: boolean) {
+    this.logCapture = new LogCapture(fmt);
+    this.logCapture.hex = hex;
+  }
+
+  async setLogCaptureHex(hex: boolean) {
+    if (this.logCapture) this.logCapture.hex = hex;
+  }
+
+  async saveLogCapture(path: string): Promise<number> {
+    const content = this.logCapture?.content() ?? "";
+    this.logCapture = null;
+    downloadTextFile(path, content);
+    return content.length;
+  }
+
+  async cancelLogCapture() {
+    this.logCapture = null;
+  }
+
+  async logCaptureState(): Promise<[boolean, number, number]> {
+    return [this.logCapture !== null, this.logCapture?.count ?? 0, 0];
+  }
+
   async setFilters(rules: unknown[]) {
-    this.filters = rules as never[];
+    // 与引擎一致：编译不过的规则跳过
+    this.filters = (rules as { pattern: string }[]).filter((r) => {
+      try {
+        return new RegExp(r.pattern);
+      } catch {
+        return false;
+      }
+    }) as never[];
   }
 
   async setColorRules(_master: boolean, _ansiYield: boolean, _rules: unknown[]) {}
 
-  async setPlotBuffer(_capacity: number) {
-    // mock 数据生成与缓冲容量无关，忽略
+  async setPlotBuffer(capacity: number) {
+    this.plot.setCapacity(capacity);
   }
 
   async setPlotFormat(fmt: DataFormat) {
-    this.channels = Math.max(1, fmt.channel_count);
-    this.points = 0;
+    this.plot.setFormat(fmt);
+  }
+
+  async plotView(q: PlotViewQuery) {
+    return this.plot.view(q);
+  }
+
+  async plotHold(on: boolean) {
+    this.plot.hold(on);
+  }
+
+  async plotClear() {
+    this.plot.clear();
+  }
+
+  async plotSkipByte() {}
+
+  async plotExportCsv(_path: string | null, q: PlotCsvQuery) {
+    return this.plot.csv(q);
   }
 
   async getStats(): Promise<StatsSnapshot> {
@@ -316,24 +379,14 @@ class MockBackend implements MockApi {
   }
 
   async plotSnapshot(maxPoints: number): Promise<PlotSnapshotDto> {
-    this.points = Math.min(this.points + 6, 10000);
-    const n = Math.min(this.points, maxPoints);
-    const series: number[][] = [];
-    const metrics: (ChannelMetrics | null)[] = [];
-    for (let ch = 0; ch < this.channels; ch++) {
-      const arr: number[] = [];
-      for (let i = 0; i < n; i++) {
-        const t = (this.points - n + i) / 20;
-        arr.push(
-          Math.sin(t + ch * 1.3) * 50 +
-            Math.sin(t * 3.7 + ch) * 12 +
-            (Math.random() - 0.5) * 4,
-        );
-      }
-      series.push(arr);
-      metrics.push(arr.length ? metricsOf(arr) : null);
-    }
-    return { channel_count: this.channels, total_points: this.points, series, metrics };
+    const v = this.plot.view({ last: 0, max_points: maxPoints, held: false });
+    return {
+      channel_count: v.channels.length,
+      total_points: v.head - v.first,
+      series: v.series,
+      metrics: v.metrics,
+      channel_names: v.channels.map((c) => c.name),
+    };
   }
 
   // ── 内部：周期性产出日志行 + 原始字节 ──
@@ -361,6 +414,7 @@ class MockBackend implements MockApi {
         epoch_anchor_ms: this.startWall,
         items: [{ ts_ms: this.ts, text, segments: pick.segs, raw_hex: rawHex }],
       };
+      this.logCapture?.feed(batch);
       emitEntries(this.session, batch);
     }
 
@@ -385,29 +439,6 @@ class MockBackend implements MockApi {
       kind: this.connected ? this.kind : undefined,
     });
   }
-}
-
-function metricsOf(data: number[]): ChannelMetrics {
-  const n = data.length || 1;
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const mean = data.reduce((a, b) => a + b, 0) / n;
-  const rms = Math.sqrt(data.reduce((a, b) => a + b * b, 0) / n);
-  const variance = rms * rms - mean * mean;
-  let std = 0;
-  for (const v of data) std += (v - mean) ** 2;
-  std = Math.sqrt(std / n);
-  return {
-    count: data.length,
-    last: data.length ? data[data.length - 1] : 0,
-    mean,
-    std,
-    variance: Math.max(0, variance),
-    min,
-    max,
-    peak_to_peak: max - min,
-    rms,
-  };
 }
 
 function concat(a: Uint8Array, ...rest: number[]): Uint8Array {

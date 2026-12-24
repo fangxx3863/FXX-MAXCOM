@@ -1,0 +1,918 @@
+## found_sources_line_no
+1 Data {#}: {Data[0]|.2|1..2}, {Data[1]|.2|2..3}
+## found_sources_line_no_logged
+1 I (12) app: Meas {#}: {Meas[0]|.2|1..2} {Meas[1]|.2|2..3}
+5 temp: {temp|.1|20..30}
+## found_sources_row
+1 Row {#}: {Row[0]|.2|1..2}, {Row[1]|.2|2..3}, {Row[2]|.2|3..4}
+## found_uptime
+1 {#} s temp: {temp|.1|20..30}
+## found_uptime_glued
+1 {#}s temp: {temp|.1|20..30} hum: {hum|.1|40..50}
+## found_uptime_min
+1 {#} min temp: {temp|.1|20..30}
+## found_volt_sweep
+1 {!|d|0..12} V current: {current<A>|.3|0..2} A
+## found_reading_first
+1 {!|.1|3..4.2}V temp: {temp|.1|20..30}
+## found_soc_first
+1 {!|2d|0..100} % power: {power<W>|.1|0..90} W
+## found_rated
+1 3.3V rail: {3.3V rail|.2|3.2..3.4}
+1 5V rail: {5V rail|.2|4.9..5.1}
+1 5 min avg: {5 min avg|.2|0..2}
+1 10 min avg: {10 min avg|.2|0..2}
+## found_charge_current
+1 State: {=Bulk/Absorption/Float/Idle*5} Charge current: {Charge current<A>|.2|0..5} A Vbat: {Vbat|.2|12..14}
+## found_error_count
+1 Status: {=OK/RETRY/FAIL*4} Error count: {Error count|d|0..50}
+## found_not_charging
+1 Status: {=Not charging/Charging*4} Vbat: {Vbat|.2|3..4}
+## found_gap_or_text
+1 Bus voltage={Bus voltage|.2|23..25} fault={=NONE/OVP*5}
+## found_gap_or_text5
+1 5V rail={5V rail|.2|4.9..5.1} fault={=OVP/none*5}
+## found_door
+1 Door angle={Door angle|.1|0..90} door={=open/closed*5}
+## found_bracket_values
+1 adc[{adc|d|800..2800}] pwm[{pwm|d|0..255}]
+## found_bracket_index
+1 core[{=0/1*1}] task[{=1/2/5/7*1}]
+1 temp: {temp|.1|20..30}
+## found_motor_state
+1 Motor {=RUN/STOP*5} {!|.2|0..3} A
+1 Battery {=ok/low*7} {!|.2|3..4} V
+1 temp: {temp|.1|20..30}
+## found_charge_words
+1 Charge current {Charge current<A>|.2|0..3} A
+1 Heat sink {Heat sink<C>|.1|20..90} C
+## found_setpoint
+1 Temp (set {!|d|60..60}): {Temp|.1|50..70}
+1 Heater (PWM {!|d|0..255}): {Heater|.1|50..70}
+## found_bracket_label
+1 Fan (3): {Fan (3)|d|0..3000}
+1 Drift (4): {Drift (4)|.1|-5..5}
+1 Zone (9): {Zone (9)|.1|20..30}
+1 Zone (10): {Zone (10)|.1|20..30}
+## found_sweep_decimal
+1 Freq {!|.1|90..110}: {!|.2|0..3}
+1 temp: {temp|.1|20..30}
+## found_pack_units pkg
+4 {_*16|d|0..900|, }
+4+2 {!|.1|20..30} C, {!|.1|40..60} %
+## found_ph
+1 Soil {Soil<pH>|.1|5..8} pH, temp {temp<C>|.1|15..30} C
+## found_ph_alone
+1 Water {Water<pH>|.2|6..8} pH
+## found_ph_name
+1 temp {temp<C>|.1|15..30} C pH {pH|.2|6..8}
+## found_glued_then_colon
+1 温度{温度<℃>|.1|20..30}℃ 湿度: {湿度<%>|.1|40..60}%
+## found_glued_rpm
+1 转速{转速<rpm>|d|0..3000}rpm，电流: {电流<A>|.1|0..9}A
+## found_output_names
+1 输出12V 电流: {输出12V 电流<A>|.2|0..3}A
+1 输出5V 电流: {输出5V 电流<A>|.2|0..3}A
+1 LM35C temp: {LM35C temp|.1|20..30}
+## found_block_time
+1 Block{!|d|0..900} write time {!|d|5..60}ms
+1 temp: {temp|.1|20..30}
+## found_paren
+1 Battery: {Battery[0]<V>|.2|3..4.2}V ({Battery[1]<%>|d|0..100}%)
+1 ADC: {ADC[0]|d|0..4095} ({ADC[1]<V>|.2|0..3.3}V)
+1 Fan: {Fan<rpm>|d|0..3000}rpm (target 1200)
+## found_dht_cn
+1 湿度为{湿度为<％RH>|.1|40..60} ％RH ，温度为 {温度为<℃>|.1|20..30}℃ 
+## found_spaced_unit_cn
+1 距离{距离<cm>|d|2..400} cm 速度{速度<cm/s>|d|0..90} cm/s
+## found_task_n
+1 Task 1 count: {Task 1.count|d|0..900}
+1 Task 2 count: {Task 2.count|d|0..900}
+## found_groups_bar
+1 Acc {Acc[0]|.2|-1..1} {Acc[1]|.2|-1..1} {Acc[2]|.2|9..10} | Gyr {Gyr[0]|.2|-5..5} {Gyr[1]|.2|-5..5} {Gyr[2]|.2|-5..5}
+## found_groups_state
+1 RUN {!|d|0..90} {!|d|0..90} | STOP {!|d|0..90} {!|d|0..90}
+1 temp: {temp|.1|20..30}
+## found_tab_text bare
+1 {_|d|100..9000}	{=IDLE/RUN/BRAKE*4}	{_|d|0..1500}	{_|d|0..90}
+## found_tail_state
+1 Temp {Temp<C>|.1|20..30}C Hum {Hum<%>|.1|40..60}% {=OK/ALARM*6}
+## found_tail_state_bare
+1 RPM {RPM|d|0..3000} PWM {PWM|d|0..255} {=RUN/STOP*6}
+## found_lux
+1 温度{温度<℃>|.1|20..30}℃ 光照{光照<Lx>|d|0..900}Lx 单价{单价<元>|.1|1..90}元
+1 CO2 {CO2<PPM>|d|400..2000}PPM Temp {Temp<C>|.1|20..30}C
+## found_arrow
+1 PWM {PWM|d|0..255} -> Speed: {Speed|d|0..900}
+## found_label_cell
+1 Sample #{#} | Temp {Temp|.1|20..30} | Hum {Hum|.1|40..60}
+## found_header_caps ordered bare
+10 TIME | CH 1 | CH 2
+1 {_|d|0..900} | {_|d|0..900} | {_|d|0..900}
+## ds18b20_example
+1 Data = {Data[0]|d|1..1} {Data[1]|d|50..50} {Data[2]|d|5..5} {Data[3]<B>|d|4..4}B {Data[4]|d|46..46} {Data[5]<F>|d|7..7}F FF C 10 1C
+1   Temperature = {Temperature[0]<Celsius>|.2|23..27} Celsius, {Temperature[1]|.2|73..81} Fahrenheit
+## sgp30_b2
+1 TVOC {TVOC<ppb>|d|12..48} ppb	eCO2 {eCO2<ppm>|d|532..692} ppm
+1 Raw H2 {!|d|12820..13180} 	Raw Ethanol {!|d|17820..18180} 
+## soil
+1 Moisture: {Moisture<%>|d|29..61}% ({!|d|412..612})
+## robomaster_3508
+1 id:0x{id|x|513..513} angle:{angle|d|1000..7000} speed:{speed|d|2200..3800} current:{current|d|300..1500} temp:{temp|d|39..51}
+## line_follow bare
+1 {!|d|120..480} {!|d|420..780} {!|d|720..1080} {!|d|420..780} {!|d|120..480}   pos: {pos|d|1400..2600}
+## 3dprinter
+1 ok T:{T[0]|.1|198..202} /{T[1]|.1|200..200} B:{B[0]|.1|58..62} /{B[1]|.1|60..60} @:{!|d|20..100} B@:{!|d|10..90}
+## ntc_b2
+1 Thermistor resistance {!|.2|9200..10400}
+1 Temperature {Temperature<C>|.2|21..29} *C
+## e_rs485
+1 Addr:{Addr|d|1..1} Temp:{Temp|.1|21..29} Humi:{Humi|.1|37..53}
+1 Addr:{Addr|d|2..2} Temp:{Temp|.1|31..39} Humi:{Humi|.1|57..73}
+## dht11_basic_b2
+0 DHT11 test!
+1 Humidity: {Humidity<%>|.2|41..49} %	Temperature: {Temperature<C>|.2|23..27} *C
+e Failed to read from DHT sensor!
+## analogread_name
+1 Sensor value = {Sensor value|d|380..620}
+## analoginoutserial
+1 sensor = {sensor|d|380..620}	 output = {output|d|85..165}
+## pot_voltage
+1 Analog: {Analog|d|380..620}, Voltage: {Voltage<V>|.2|1.9..3.1} V
+## hcsr04_b
+1 Distance: {Distance[0]<cm>|d|18..42}cm, {Distance[1]<in>|d|6..18}in
+## ultrasonic3
+1 Left: {Left|d|22..58} Front: {Front|d|30..90} Right: {Right|d|17..53}
+## mpu6050_jarzebski
+1  Xraw = {Xraw|d|-480..720} Yraw = {Yraw|d|-720..480} Zraw = {Zraw|d|15600..16800}
+1  Xnorm = {Xnorm|.2|-0.4..0.8} Ynorm = {Ynorm|.2|-0.8..0.4} Znorm = {Znorm|.2|9.2..10.4}
+## mpu6050_light
+1 X : {X|.2|-7..13}	Y : {Y|.2|-13..7}	Z : {Z|.2|2..38}
+## bmp085
+1 Temperature = {Temperature<C>|.2|23..27} *C
+1 Pressure = {Pressure<Pa>|d|101205..101445} Pa
+1 Altitude = {Altitude<meters>|.2|35..51} meters
+1 Pressure at sealevel (calculated) = {Pressure at sealevel<Pa>|d|101780..102020} Pa
+1 Real altitude = {Real altitude<meters>|.2|42..58} meters
+1 
+## max3010x_nofinger
+1 IR={IR|d|92000..104000}, BPM={BPM|.2|59..91}, Avg BPM={Avg BPM|d|67..83}{=/ No finger?//*7}
+## hx711_cal_b2
+1 Reading: {Reading<lbs>|.1|155..275} lbs calibration_factor: {calibration_factor|d|-7050..-7050}
+## acs712_b
+1 AC Current: {AC Current<A>|.3|0.4..2} A
+## zmpt
+1 Voltage: {Voltage<V>|.1|215..227} V  Current: {Current<A>|.2|0.4..2} A  Power: {Power<W>|.1|190..310} W  PF: {PF|.2|0.84..0.96}  Energy: {Energy<kWh>|.3|10..14} kWh  Freq: {Freq<Hz>|.1|49.8..50.2} Hz
+## qmc5883_b2
+1 x: {x|d|-60..300} y: {y|d|-510..-150} z: {z|d|-530..-290} heading: {heading|.1|100..260} radius: {radius|d|280..440}
+## adxl335
+1 {_|d|300..360}	{_|d|298..358}	{_|d|371..431}
+## mq135
+1 Raw: {Raw|d|82..142}	CO2 ppm: {CO2 ppm|.1|532..692}
+## scd30
+1 Data available!
+1 CO2(ppm):{CO2<ppm>|d|532..692} temp(C):{temp<C>|.1|23..27} humidity(%):{humidity<%>|.1|41..49}
+## pms5003_b2
+1 ---------------------------------------
+1 Concentration Units (standard)
+1 PM 1.0: {PM 1.0|d|4..20}		PM 2.5: {PM 2.5|d|8..28}		PM 10: {PM 10|d|12..32}
+1 ---------------------------------------
+## pms_short
+1 PM1.0: {PM1.0<ug/m3>|d|4..20} ug/m3, PM2.5: {PM2.5<ug/m3>|d|8..28} ug/m3, PM10: {PM10<ug/m3>|d|12..32} ug/m3
+## sds011
+1 P2.5: {P2.5|.1|4..20}
+1 P10:  {P10|.1|12..32}
+## tds_b2
+1 TDS Value:{TDS Value<ppm>|d|191..271}ppm
+## encoder_paul_b2
+0 TwoKnobs Encoder Test:
+1 Left = {Left|d|600..1800}, Right = {Right|d|300..1500}
+## gps_line
+1 Location: {Location[0]|.6|31.228..31.232},{Location[1]|.6|121.468..121.472}  Date/Time: 3/12/2026 {@clock}.00
+## gps_kv
+1 Lat: {Lat|.6|31.228..31.232} Lng: {Lng|.6|121.468..121.472} Alt: {Alt|.1|6..18} Sat: {Sat|d|5..13} HDOP: {HDOP|.2|0.7..1.5}
+e No GPS detected: check wiring.
+## neo6m_multi
+1 LAT: {LAT|.6|31.228..31.232}
+1 LONG: {LONG|.6|121.468..121.472}
+1 SPEED (km/h) = {SPEED<km/h>|.2|6..18}
+1 ALT (min)= {ALT<min>|.2|6..18}
+1 HDOP = {HDOP|.2|0.9..1.3}
+1 Satellites = {Satellites|d|5..13}
+1 Time in UTC: 2026/3/12,{@clock}
+1 
+## joystick_b2
+1 X-axis: {X-axis|d|330..690}	Y-axis: {Y-axis|d|318..678}	Switch: {Switch|d|0..1}
+## joystick_multi
+1 Switch:  {Switch|d|0..1}
+1 X-axis: {X-axis|d|330..690}
+1 Y-axis: {Y-axis|d|318..678}
+1 
+## lora_rx2
+1 RSSI: {RSSI<dBm>|d|-71..-51} dBm, SNR: {SNR<dB>|.2|7..11} dB, Freq Error: {Freq Error<Hz>|d|-1600..-800} Hz
+## balance_mini
+1 pitch:{pitch|.2|-7..9} gyro:{gyro|.2|-40..40} pwm:{pwm|d|-1500..2100} encL:{encL|d|-15..21} encR:{encR|d|-15..21}
+## balance_cn
+1 角度：{角度|.2|-7..9} 陀螺仪：{陀螺仪|d|-400..400} 左轮：{左轮|d|-15..21} 右轮：{右轮|d|-15..21} PWM：{PWM|d|-1500..2100}
+## balance_comma
+1 {_|.2|-7..9},{_|.2|-40..40},{_|d|-1500..2100}
+## smartcar_ad
+1 L:{L|4d|600..1800} LM:{LM|4d|200..1000} RM:{RM|4d|220..1020} R:{R|4d|580..1780} err:{err|5.1|-40..40}
+## smartcar_multi
+1 ------------------------
+1 left  = {left|d|90..150}
+1 right = {right|d|88..148}
+1 err   = {err|.2|-16..16}
+1 servo = {servo|d|670..830}
+1 
+## quad_all
+1 ROL:{ROL|.2|-7..9} PIT:{PIT|.2|-9..7} YAW:{YAW|.2|50..130} THR:{THR|d|1280..1520} ALT:{ALT<cm>|.1|102..138}cm VBAT:{VBAT<V>|.2|11.4..12.2}V {=LOCK/UNLOCK*7}
+## quad_rc
+1 RC: {RC[0]|d|1380..1620} {RC[1]|d|1380..1620} {RC[2]|d|1180..1420} {RC[3]|d|1380..1620}
+1 MOTOR: {MOTOR[0]|d|1180..1420} {MOTOR[1]|d|1190..1430} {MOTOR[2]|d|1170..1410} {MOTOR[3]|d|1180..1420}
+## quad_anotc_text
+1 acc x:{acc x|6d|-500..700} y:{y[0]|6d|-700..500} z:{z[0]|6d|3496..4696} | gyro x:{gyro x|6d|-180..180} y:{y[1]|6d|-180..180} z:{z[1]|6d|-180..180}
+## dian_sai_power
+1 Uo={Uo<V>|.3|4.9..5.1}V Io={Io<A>|.3|0.6..1.8}A Po={Po<W>|.2|3..9}W eff={eff<%>|.1|85..93}%
+## dian_sai_freq
+1 频率:{频率<Hz>|d|940..1060}Hz 占空比:{占空比<%>|.1|40..60}% 峰峰值:{峰峰值<V>|.2|2.7..3.5}V
+## dian_sai_thd
+1 THD={THD<%>|.2|1..5}% Vpp={Vpp<V>|.3|1.6..2.4}V f={f<Hz>|.1|990..1010}Hz
+1 基波:{基波|.3|0.8..1.2} 二次:{二次|.3|0.06..0.14} 三次:{三次|.3|0.03..0.07} 四次:{四次|.3|0.01..0.05} 五次:{五次|.3|0.01..0.03}
+## openmv_uart
+1 cx={cx|d|100..220},cy={cy|d|60..180},area={area|d|1700..2900}
+e no target
+## ball_plate
+1 目标X:{目标X|d|160..160} 目标Y:{目标Y|d|120..120} 当前X:{当前X|.1|100..220} 当前Y:{当前Y|.1|60..180} 舵机1:{舵机1|d|1380..1620} 舵机2:{舵机2|d|1380..1620}
+## gimbal_b2
+1 yaw_angle:{yaw_angle|.2|-30..50}, pitch_angle:{pitch_angle|.2|-21..11}, yaw_out:{yaw_out|d|-5000..11000}, pitch_out:{pitch_out|d|-5000..11000}
+## pid_kv
+1 Target:{Target|d|100..100},Actual:{Actual|.1|82..118},Out:{Out|.1|20..80}
+## pid_terms
+1 P:{P|.2|-9..11} I:{I|.2|14..26} D:{D|.2|-4..4} OUT:{OUT|.2|9..33} ERR:{ERR|.2|-6..6}
+## pid_param_head
+1 Kp={Kp|.2|1.2..1.2} Ki={Ki|.2|0.05..0.05} Kd={Kd|.2|0.01..0.01} set={set|.1|60..60} now={now|.1|54..66} out={out|d|80..160}
+## pid_temp
+1 Setpoint: {Setpoint<C>|.1|200..200}C  Input: {Input<C>|.2|193..205}C  Output: {Output|.0|60..180}
+## pid_cn
+1 设定值:{设定值|.1|200..200} 实际值:{实际值|.1|193..205} 输出:{输出|d|60..180} 误差:{误差|.1|-6..6}
+## pid_cn2
+1 目标速度：{目标速度|d|200..200}，左轮速度：{左轮速度|d|181..217}，右轮速度：{右轮速度|d|181..217}
+## pid_plain_space
+1 {_|.2|92..108} {_|.2|82..118} {_|.2|320..680}
+## simplefoc_target
+1 {_|.2|4..16}	{_|.2|4..16}
+## simplefoc_monitor
+1 {_|.4|4..16}	{_|.4|0..4}	{_|.4|-0.1..0.7}	{_|.4|4..16}	{_|.4|0..80}
+## foc_kv
+1 Id={Id|.3|-0.4..0.4} Iq={Iq|.3|0.6..1.8} Vd={Vd|.3|-1..0.2} Vq={Vq|.3|3.8..6.2} theta={theta|.3|0.7..5.5} spd={spd|.1|1100..1300}
+## foc_status
+1 [FOC] state={=CLOSED/OPEN/ALIGN*7} rpm={rpm|d|1100..1300} iq={iq|.2|0.6..1.8} vbus={vbus|.1|23.2..24.8} temp={temp|d|39..51}
+## esc_telemetry
+1 RPM {RPM|d|11200..12800}  Vbat {Vbat|.2|15.4..16.2}  Curr {Curr|.1|6..18}  Temp {Temp|d|39..51}
+## motor_enc_b2
+1 speed = {speed<rpm>|d|90..150} rpm, pos = {pos|d|4000..20000}, pwm = {pwm<%>|d|30..70}%
+## stepper_b2
+1 pos: {pos|d|4000..20000} target: {target|d|4000..20000} speed: {speed<steps/s>|.1|620..980} steps/s
+## two_motors_br
+1 M1[rpm={M1.rpm|d|90..150} pwm={M1.pwm|d|380..620}] M2[rpm={M2.rpm|d|90..150} pwm={M2.pwm|d|380..620}]
+## two_motors_lines
+1 [M1] rpm={M1.rpm|d|90..150} pwm={M1.pwm|d|380..620}
+1 [M2] rpm={M2.rpm|d|90..150} pwm={M2.pwm|d|380..620}
+## motor_lr
+1 左电机 转速:{左电机 转速|d|90..150} PWM:{PWM[0]|d|380..620}  右电机 转速:{右电机 转速|d|90..150} PWM:{PWM[1]|d|380..620}
+## motor_l_r_lines
+1 Left motor: speed={Left motor.speed|d|90..150} pwm={Left motor.pwm|d|380..620}
+1 Right motor: speed={Right motor.speed|d|90..150} pwm={Right motor.pwm|d|380..620}
+## kalman_named
+1 raw:{raw|.2|4..16} filtered:{filtered|.2|4..16}
+## compl_filter
+1 Accel_Angle:{Accel_Angle|.2|4..16}	Gyro_Angle:{Gyro_Angle|.2|4..16}	Final:{Final|.2|4..16}
+## stm32_adc_basic
+1 ADC1_CH1 = {ADC1_CH1|d|1600..2400}
+1 ADC1_CH2 = {ADC1_CH2|d|1700..2500}
+## stm32_adc_volt
+1 AD值: {AD值|d|1600..2400}  电压: {电压<V>|.2|1.2..2}V
+## stm32_adc_atk
+0 ADC TEST
+1 ADC_CH1_VAL:{ADC_CH1_VAL|d|1600..2400} ADC_CH1_VOL:{ADC_CH1_VOL<V>|.3|1.2..2}V
+## stm32_adc_dma
+1 ADC[0]={ADC[0]|d|1600..2400} ADC[1]={ADC[1]|d|1700..2500} ADC[2]={ADC[2]|d|500..1300}
+## stm32_adc_dma_lines
+1 通道0: {通道0|d|1600..2400}
+1 通道1: {通道1|d|1700..2500}
+1 通道2: {通道2|d|500..1300}
+1 
+## stm32_adc_intfrac
+1 Volt:{Volt<V>|.3|1.2..2}V	Temp:{Temp<C>|.2|29..37}C
+## stm32_adc_wildfire
+1  CH1_C0 value = {CH1_C0 value<V>|.6|1.2..2} V 
+1  CH2_C1 value = {CH2_C1 value<V>|.6|2.2..3} V 
+## stm32_dht11_wildfire
+1 读取DHT11成功!
+1 
+1 湿度为{湿度为<％RH>|d|37..53}.0 ％RH ，温度为 {温度为<℃>|.1|21..29}℃ 
+e 读取DHT11信息失败
+## stm32_dht11_cn
+1 温度:{温度<℃>|.1|21..29}℃  湿度:{湿度<%RH>|d|37..53}%RH
+## stm32_dht11_mix
+1 Temp={Temp<C>|d|19..31}C, Humi={Humi<%>|d|37..53}%
+## stm32_hal_uart
+1 Count: {Count|d|1..500}, ADC: {ADC|4d|1600..2400}, V: {V|.2|1.2..2}
+## stm32_mcu_temp
+1  the value of ADC is: {the value of ADC is|d|1580..1820}
+1  the temperature is: {the temperature is<C>|.2|29..37} C
+## stm32_internal
+1 MCU Temp: {MCU Temp<degC>|.1|29..37} degC, VDDA: {VDDA<mV>|d|3276..3324} mV
+## stm32_encoder
+1 Encoder: {Encoder|d|-600..600}, Speed: {Speed<r/s>|.2|-0.4..2.8} r/s
+## stm32_freq
+1 Freq = {Freq<Hz>|d|9880..10120} Hz, Duty = {Duty<%>|d|32..68} %
+## stm32_capture
+1 高电平时间:{高电平时间<us>|d|440..600}us 周期:{周期<us>|d|982..1018}us
+## stm32_max6675
+1 温度: {温度<℃>|.2|167..203} ℃, 加热: {=ON/OFF*7}, 占空比: {占空比<%>|d|5..85}%
+## stm32_ds18b20_cn
+1 当前温度：{当前温度<°C>|.1|21..29}°C
+e DS18B20 检测失败，请检查！
+## stm32_mpu
+1 AX={AX|d|-500..700} AY={AY|d|-700..500} AZ={AZ|d|15784..16984} GX={GX|d|-180..180} GY={GY|d|-180..180} GZ={GZ|d|-180..180}
+## stm32_mpu_dmp
+1 pitch={pitch|.1|-17..19}  roll={roll|.1|-19..17}  yaw={yaw|.1|50..130}  temp={temp|.2|31..35}
+## stm32_mpu_lines
+1 Accel(g): {Accel[0]<g>|.3|-0.09..0.11}, {Accel[1]<g>|.3|-0.12..0.08}, {Accel[2]<g>|.3|0.96..1.04}
+1 Gyro(dps): {Gyro[0]<dps>|.2|-4..4}, {Gyro[1]<dps>|.2|-4..4}, {Gyro[2]<dps>|.2|-4..4}
+## esp32_idf_adc
+0 rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)
+0 I (29) boot: ESP-IDF v5.1.2 2nd stage bootloader
+0 I (301) app_start: Starting scheduler on CPU0
+1 I ({@}) EXAMPLE: ADC1 Channel[0] Raw Data: {ADC1.Channel[0] Raw Data|d|1600..2400}
+1 I ({#}) EXAMPLE: ADC1 Channel[0] Cali Voltage: {ADC1.Channel[0] Cali Voltage<mV>|d|1200..2000} mV
+## esp32_idf_temp
+1 I ({@}) dht: Humidity: {Humidity<%>|.1|37..53}% Temp: {Temp<C>|.1|21..29}C
+e E (4512) dht: Could not read data from sensor
+## esp32_idf_heap
+1 I ({@}) main: free heap: {free heap|d|230200..233800}, min free: {min free|d|208200..211800}
+## esp32_idf_multi_tag
+1 I ({@}) IMU: roll={roll|.2|-7..9} pitch={pitch|.2|-9..7} yaw={yaw|.2|50..130}
+5 I ({#}) BAT: volt={volt<V>|.2|3.7..4.1}V soc={soc<%>|d|68..92}%
+## esp32_idf_ansi
+1 \e[0;32mI ({@}) sensor: lux: {lux|.1|180..420}, uv: {uv|.2|0.8..3.2}\e[0m
+e \e[0;33mW (4011) sensor: retry i2c read\e[0m
+## esp32_arduino_log
+1 [{!|6d|100..90000}][I][main.cpp:42] loop(): temp={temp|.2|21..29} hum={hum|.2|37..53}
+e [  8123][E][Wire.cpp:499] requestFrom(): i2cWriteReadNonStop returned Error 263
+## esp32_heap
+1 Free heap: {Free heap<bytes>|d|230200..233800} bytes, largest block: {largest block|d|108200..111800}, RSSI: {RSSI|d|-71..-51}
+## esp8266_boot_dht
+0  ets Jan  8 2013,rst cause:2, boot mode:(3,6)
+0 load 0x4010f000, len 3460, room 16 
+0 Connecting to WiFi........
+0 WiFi connected
+0 IP address: 192.168.1.23
+1 Humidity: {Humidity<%>|.1|37..53}%, Temperature: {Temperature<°C>|.1|21..29}°C, RSSI: {RSSI<dBm>|d|-71..-51}dBm
+## esp8266_thingspeak
+1 Temperature: {Temperature<degrees>|.2|21..29} degrees Celcius, Humidity: {Humidity<%>|.2|37..53}%. Send to Thingspeak.
+1 Waiting...
+## esp_mqtt_json
+1 Publishing: {"temp":{Publishing.temp|.1|21..29},"hum":{Publishing.hum|.1|37..53},"bat":{Publishing.bat|.2|3.7..4.1}}
+## esp_mqtt_topic
+1 Publish message: temp {Publish message.temp|.1|21..29}
+## esp_json
+1 {"temperature":{temperature|.2|21..29},"humidity":{humidity|.2|37..53},"pressure":{pressure|.1|1006..1018}}
+## esp_json_nested
+1 {"id":{id|d|1..500},"imu":{"ax":{imu.ax|.2|-2..2},"ay":{imu.ay|.2|-2..2},"az":{imu.az|.2|7.8..11.8}},"bat":{bat|.2|3.7..4.1}}
+## esp_json_status
+1 {"state":"{=idle/heating*7}","t":{t|.2|21..29},"set":{set|d|40..40},"on":{=true/false*7}}
+## esp32_task_stack
+1 Task1 stack: {Task1 stack|d|1140..1260}, Task2 stack: {Task2 stack|d|740..860}, heap: {heap|d|230200..233800}
+## rtos_runtime
+1 Task            Abs Time        % Time
+1 main            {main[0]|d|100..90000}          {main[1]<%>|d|2..6}%
+1 IDLE            {_|d|100..90000}          {_<%>|d|86..94}%
+1 sensor {sensor|.2|21..29}
+## rtos_tasks_print
+1 [SensorTask] temp: {temp|.2|21..29}, hum: {hum|.2|37..53}
+1 [MotorTask] speed: {speed|d|1080..1320}, duty: {duty|d|27..63}
+## rtos_tick
+1 [{@}] SensorTask: adc = {SensorTask.adc|d|1600..2400}, volt = {SensorTask.volt|.3|1.2..2}
+4 [{#}] MonitorTask: heap = {MonitorTask.heap|d|11820..12180}, stack = {MonitorTask.stack|d|162..198}
+## rtos_queue_b2
+1 Queue received: {Queue received|d|180..420}, waiting: {waiting|d|0..5}
+## rtt_msh_b2
+1 [I/sensor] temp:{temp|.1|21..29} humi:{humi|.1|37..53}
+e [E/i2c] bus timeout
+## rtt_color
+1 [{@}] D/app: ps data:{ps data|4d|180..420}, light: {light<lux>|d|60..180}.0 lux
+## easylogger
+1 I/main     [03-12 {@clock}.123 main] speed={speed|d|1080..1320}, current={current|.2|0.6..1.8}
+## elog_cn
+1 [INFO] 当前转速：{当前转速<rpm>|d|1080..1320}rpm，电流：{电流<A>|.2|0.6..1.8}A，温度：{温度<℃>|d|39..51}℃
+e [WARN] 温度偏高
+## bms_oneline
+1 V:{V<V>|.2|50.6..51.8}V I:{I<A>|.2|-7..1}A SOC:{SOC<%>|d|68..92}% T1:{T1|d|21..29} T2:{T2|d|22..30}
+## bms_cells_b2
+1 Cell1:{Cell1<mV>|d|3626..3674}mV Cell2:{Cell2<mV>|d|3627..3675}mV Cell3:{Cell3<mV>|d|3624..3672}mV Cell4:{Cell4<mV>|d|3631..3679}mV Diff:{Diff<mV>|d|3..15}mV
+## bms_report
+1 ======== BMS Status ========
+1 Pack Voltage : {Pack Voltage<V>|.2|50.6..51.8} V
+1 Pack Current : {Pack Current<A>|.2|-7..1} A
+1 SOC          : {SOC<%>|.1|68..92} %
+1 SOH          : {SOH<%>|d|98..98} %
+1 Max Cell     : {Max Cell<mV>|d|3642..3678} mV (#{!|d|1..16})
+1 Min Cell     : {Min Cell<mV>|d|3622..3658} mV (#{!|d|1..16})
+1 Temp         : {Temp<C>|.1|21..29} C
+1 Status       : {=Charging/Discharging/Idle*7}
+1 ============================
+1 
+## bms_cells_multi
+1 Cell  1: {Cell 1<V>|.3|3.61..3.69} V
+1 Cell  2: {Cell 2<V>|.3|3.61..3.69} V
+1 Cell  3: {Cell 3<V>|.3|3.61..3.69} V
+1 Cell  4: {Cell 4<V>|.3|3.61..3.69} V
+1 Total  : {Total<V>|.2|14.4..14.8} V
+## bms_jk
+1 [BMS] cells: {cells[0]|.3|3.61..3.69} {cells[1]|.3|3.61..3.69} {cells[2]|.3|3.61..3.69} {cells[3]|.3|3.61..3.69}
+1 [BMS] total={total<V>|.2|14.4..14.8}V current={current<A>|.2|-7..1}A
+## bms_cn_b2
+1 总电压:{总电压<V>|.1|50.6..51.8}V 电流:{电流<A>|.1|-7..1}A 剩余容量:{剩余容量<%>|d|68..92}% 最高温度:{最高温度<℃>|d|24..32}℃ 状态:{=充电/放电/静置*7}
+## charger_stage
+1 [{=CC/CV/FLOAT*7}] Vbat={Vbat<V>|.2|12..13.2}V Ibat={Ibat<A>|.2|0.8..3.2}A Vin={Vin<V>|.1|18.6..19.4}V
+## charger_cn_b2
+1 充电电压：{充电电压<V>|.2|12..13.2}V，充电电流：{充电电流<A>|.2|0.8..3.2}A，已充电量：{已充电量<mAh>|d|1020..1380}mAh
+## mppt_b2
+1 PV: {PV[0]<V>|.1|16.8..19.2}V {PV[1]<A>|.2|1.8..4.2}A {PV[2]<W>|.1|36..72}W  BAT: {BAT[0]<V>|.1|12..13.2}V {BAT[1]<A>|.2|2.4..5.6}A  duty: {duty<%>|d|58..78}%
+## mppt_line
+1 Vpv={Vpv|.2|16.8..19.2} Ipv={Ipv|.2|1.8..4.2} Ppv={Ppv|.2|36..72} Vbat={Vbat|.2|12..13.2} D={D|.3|0.58..0.78}
+## dcdc
+1 VIN={VIN<mV>|d|11820..12180}mV VOUT={VOUT<mV>|d|4940..5060}mV IOUT={IOUT<mA>|d|800..1600}mA TEMP={TEMP<C>|d|39..51}C FAULT=0x{FAULT|02X|0..3}
+## dcdc_ref
+1 Vref: {Vref|.2|5..5} Vfb: {Vfb|.3|4.92..5.04} Duty: {Duty<%%>|.1|39..51}%% {=SOFTSTART/RUN/RUN/RUN*7}
+## ups_b2
+1 Input: {Input<V>|.1|215..227}V, Output: {Output<V>|.1|218..222}V, Load: {Load<%>|d|25..45}%, Battery: {Battery<V>|.1|26.6..27.8}V
+## fuel_gauge
+1 Voltage: {Voltage<mV>|d|3780..4020} mV
+1 Current: {Current<mA>|d|-200..-40} mA
+1 Capacity: {Capacity<mAh>|d|1620..1980} mAh
+1 SOC: {SOC<%>|d|68..92} %
+1 Temperature: {Temperature<C>|.1|21..29} C
+1 
+## max17048
+1 Batt Voltage: {Batt Voltage<V>|.3|3.7..4.1} V
+1 Batt Percent: {Batt Percent<%>|.1|68..92} %
+1 
+## tab_header ordered bare
+0 ax	ay	az	gx	gy	gz
+1 {ax|d|-500..700}	{ay|d|-700..500}	{az|d|15784..16984}	{gx|d|-180..180}	{gy|d|-180..180}	{gz|d|-180..180}
+## tab_table_repeat ordered bare
+20 Time	Volt	Curr	Power
+1 {Time|d|100..90000}	{Volt|.2|11.4..12.6}	{Curr|.2|0.6..1.8}	{Power|.2|8..20}
+## space_table_pad ordered bare
+0     t(ms)    Vin   Vout   Iout    Eff
+1 {t<ms>|9d|100..90000} {Vin|6.2|11.4..12.6} {Vout|6.2|4.8..5.2} {Iout|6.3|0.6..1.8} {Eff|6.1|85..93}
+## pipe_table_head ordered bare
+20 |  Vin   |  Vout  |  Iout  |
+1 | {Vin|6.2|11.4..12.6} | {Vout|6.2|4.8..5.2} | {Iout|6.3|0.6..1.8} |
+## csv_cn_head ordered bare
+0 时间,温度,湿度,光照
+1 {时间|d|100..90000},{温度|.1|21..29},{湿度|.1|37..53},{光照|d|180..420}
+## csv_state ordered bare
+0 ms,state,rpm,duty
+1 {ms|d|100..90000},{=IDLE/RUN/RUN/BRAKE*7},{rpm|d|1080..1320},{duty|d|27..63}
+## csv_trailing_b2
+1 {_|d|40..160},{_|d|140..260},{_|d|240..360},
+## arduino_plotter_b2
+1 temp:{temp|.1|21..29},hum:{hum|.1|37..53}
+## vofa_any
+1 any:{any[0]|.2|4..16},{any[1]|.2|6..18}
+## teleplot_b2 bare
+1 >temp:{@}:{temp|.1|21..29}
+1 >hum:{#}:{hum|.1|37..53}
+## teleplot_simple
+1 >temp:{temp|.1|21..29}
+1 >hum:{hum|.1|37..53}
+## multi_env_cn
+1 ========环境数据========
+1 温度: {温度<℃>|.1|21..29} ℃
+1 湿度: {湿度<%RH>|.1|37..53} %RH
+1 光照强度: {光照强度<lux>|d|180..420} lux
+1 土壤湿度: {土壤湿度<%>|d|29..61} %
+1 水泵状态: {=开/关*7}
+1 
+## multi_env_cn_b
+1 【环境监测】温度{温度<℃>|.1|21..29}℃ 湿度{湿度<%>|.1|37..53}% 光照{光照<Lx>|d|180..420}Lx
+## greenhouse
+1 Temp:{Temp|.1|21..29} Humi:{Humi|.1|37..53} Lux:{Lux|d|180..420} Soil:{Soil|d|29..61} Pump:{=ON/OFF*7} Fan:{=ON/OFF*7}
+## medicine_box
+1 当前体温：{当前体温<℃>|.1|36..37.2}℃ 心率：{心率<次/分>|d|59..91}次/分 血氧：{血氧<%>|d|95..99}%
+## heart_cn
+1 HR:{HR<bpm>|d|59..91}bpm SpO2:{SpO2<%>|d|95..99}% Temp:{Temp<℃>|.1|36..37.2}℃ Step:{Step|d|1..500}
+## watch_b2
+1 步数={步数|d|1..500} 心率={心率|d|59..91} 电量={电量<%>|d|68..92}% 
+## scale_cn
+1 重量：{重量<g>|.1|155..275}g  单价：{单价<元>|.2|3.5..3.5}元  总价：{总价<元>|.2|572..932}元
+## elevator_b2
+1 当前楼层:{当前楼层|d|1..9} 目标楼层:{目标楼层|d|1..9} 状态:{=上行/下行/停止*7}
+## qtr
+1 {_|d|120..480}	{_|d|420..780}	{_|d|720..1080}	{_|d|420..780}	{_|d|120..480}	{_|d|70..430}	{_|d|1900..3100}
+## line_binary
+1 L2:{L2|d|0..1} L1:{L1|d|0..1} M:{M|d|0..1} R1:{R1|d|0..1} R2:{R2|d|0..1} err:{err|d|-4..4}
+## odom_b2
+1 x: {x|.3|0..2.4} y: {y|.3|-0.6..1.8} theta: {theta|.3|-2..2} vx: {vx|.3|0..0.4} vz: {vz|.3|-0.4..0.4}
+## odom_paren
+1 pos=({pos[0]|.2|0..2.4}, {pos[1]|.2|-0.6..1.8}) yaw={yaw|.1|-60..60} v={v|.2|0..0.4}
+## imu_brackets_b2
+1 acc=[{acc[0]|.2|-0.7..0.9}, {acc[1]|.2|-0.9..0.7}, {acc[2]|.2|9.2..10.4}] gyro=[{gyro[0]|.2|-4..4}, {gyro[1]|.2|-4..4}, {gyro[2]|.2|-4..4}]
+## imu_labels
+1 ACC: X={ACC.X|.2|-0.7..0.9} Y={ACC.Y|.2|-0.9..0.7} Z={ACC.Z|.2|9.2..10.4}  GYR: X={GYR.X|.2|-4..4} Y={GYR.Y|.2|-4..4} Z={GYR.Z|.2|-4..4}
+## sources_imu_lines_xyz ordered
+1 Accel X: {Accel.X|.2|-0.7..0.9} Y: {Accel.Y|.2|-0.9..0.7} Z: {Accel.Z|.2|9.2..10.4}
+1 Gyro X: {Gyro.X|.2|-4..4} Y: {Gyro.Y|.2|-4..4} Z: {Gyro.Z|.2|-4..4}
+1 Mag X: {Mag.X|.2|-6..30} Y: {Mag.Y|.2|-38..-2} Z: {Mag.Z|.2|-50..-30}
+1 
+## mpu9250_sparkfun
+1 Scaled. Acc (mg) [ {Acc[0]<mg>|08.2|-100..140}, {Acc[1]<mg>|08.2|-150..90}, {Acc[2]<mg>|08.2|940..1060} ], Gyr (DPS) [ {Gyr[0]<DPS>|08.2|-4..4}, {Gyr[1]<DPS>|08.2|-4..4}, {Gyr[2]<DPS>|08.2|-4..4} ], Tmp (C) [ {Tmp<C>|08.2|26..30} ]
+## bno055
+0 Orientation Sensor Raw Data Test
+1 X: {X|.4|100..260}	Y: {Y|.4|-7..9}	Z: {Z|.4|-11..5}		Sys:{Sys|d|0..3} G:{G|d|0..3} A:{A|d|0..3} M:{M|d|0..3}
+## bno055_quat
+1 qW: {qW|.4|0.8..1} qX: {qX|.4|-0.2..0.2} qY: {qY|.4|-0.2..0.2} qZ: {qZ|.4|0.1..0.5}
+## bno08x
+1 Status: {Status|d|0..3}	yaw: {yaw|.2|30..150}	pitch: {pitch|.2|-18..18}	roll: {roll|.2|-18..18}
+## lsm6dso
+1 Accelerometer (m/s^2): X: {Accelerometer.X|.2|-0.7..0.9}	Y: {Accelerometer.Y|.2|-0.9..0.7}	Z: {Accelerometer.Z|.2|9.2..10.4}
+1 Gyro (rad/s): X: {Gyro.X|.2|-4..4}	Y: {Gyro.Y|.2|-4..4}	Z: {Gyro.Z|.2|-4..4}
+1 Temp: {Temp<C>|.2|26..30} C
+1 
+## quat_seeed
+1 Quaternion: {Quaternion[0]|.2|0.8..1}, {Quaternion[1]|.2|-0.2..0.2}, {Quaternion[2]|.2|-0.2..0.2}, {Quaternion[3]|.2|0.1..0.5}
+## euler_angle_comma
+1 Orientation: {Orientation[0]|.2|50..130} {Orientation[1]|.2|-18..18} {Orientation[2]|.2|-18..18}
+## tfmini_cn
+1 距离：{距离<cm>|d|160..320}cm 信号强度：{信号强度|d|800..1600}
+## ld2410_b2
+1 Moving target at: {Moving target at<cm>|d|60..180} cm, energy: {energy[0]|d|36..84}; Stationary target at: {Stationary target at<cm>|d|90..210} cm, energy: {energy[1]|d|16..64}
+## wind_b2
+1 Wind Speed: {Wind Speed<m/s>|.1|1..7} m/s  Dir: {Dir<deg>|d|60..300} deg ({=NE/SE/SW/NW*7})
+## rain
+1 Rain: {Rain<mm>|.1|6..18} mm, Total today: {Total today<mm>|.1|32..48} mm
+## weather
+1 {@clock} Temp {Temp<C>|.1|21..29}C Hum {Hum<%>|.0|37..53}% Press {Press<hPa>|.1|1008..1016}hPa
+## rtc_log
+1 2026-03-12 {@clock} T={T|.2|21..29} H={H|.2|37..53}
+## rtc_csv bare
+1 2026/3/12 {@clock},{_|.2|21..29},{_|.2|37..53}
+## rtc_brackets
+1 [2026-03-12 {@clock}] 温度={温度|.1|21..29} 湿度={湿度|.1|37..53}
+## ms_prefix bare
+1 {@} ms: temp={ms.temp|.1|21..29}, fan={ms.fan|d|60..180}
+## loop_iter
+1 Loop {#}: adc={adc|d|1600..2400} filt={filt|d|1700..2300}
+## power_meter_table
+1 CH1: {CH1[0]<V>|6.3|4.8..5.2}V {CH1[1]<mA>|7.1|180..420}mA {CH1[2]<mW>|8.1|1100..1900}mW
+1 CH2: {CH2[0]<V>|6.3|3.1..3.5}V {CH2[1]<mA>|7.1|80..320}mA {CH2[2]<mW>|8.1|500..900}mW
+## ina3221_b2
+1 Channel 1: {Channel 1[0]<V>|.3|4.8..5.2} V, {Channel 1[1]<mA>|.1|180..420} mA
+1 Channel 2: {Channel 2[0]<V>|.3|3.1..3.5} V, {Channel 2[1]<mA>|.1|80..320} mA
+1 Channel 3: {Channel 3[0]<V>|.3|11.8..12.2} V, {Channel 3[1]<mA>|.1|40..160} mA
+1 
+## ads1115_b2
+1 AIN0: {AIN0[0]|d|10200..13800}  {AIN0[1]<V>|.4|1.8..2.6}V
+1 AIN1: {AIN1[0]|d|11200..14800}  {AIN1[1]<V>|.4|2..2.8}V
+1 AIN2: {AIN2[0]|d|12200..15800}  {AIN2[1]<V>|.4|2.2..3}V
+1 AIN3: {AIN3[0]|d|13200..16800}  {AIN3[1]<V>|.4|2.4..3.2}V
+1 -----------------------------------------------------------
+## ads1115_one
+1 ADC: {ADC|d|10200..13800}	V: {V|.4|1.8..2.6}
+## can_motor_b2
+1 CAN RX id=0x{CAN RX.id|03X|513..516} pos={CAN RX.pos|.2|0..24} vel={CAN RX.vel|.2|0..6} tor={CAN RX.tor|.2|-0.2..1}
+## modbus_b2
+1 Slave 1: Voltage={Slave 1.Voltage|.1|215..227} Current={Slave 1.Current|.2|0.6..1.8} Power={Slave 1.Power|d|190..310}
+e Modbus error: timeout
+## vesc_b2
+1 tempMosFet: {tempMosFet|.1|31..39}
+1 tempMotor: {tempMotor|.1|41..49}
+1 avgMotorCurrent: {avgMotorCurrent|.2|6..18}
+1 rpm: {rpm|.0|10800..13200}
+1 inpVoltage: {inpVoltage|.2|47.2..48.8}
+1 
+## servo_bus
+1 ID:{ID|d|1..1} Pos:{Pos|d|1448..2648} Spd:{Spd|d|-120..120} Load:{Load|d|40..200} Volt:{Volt|.1|7.2..7.6} Temp:{Temp|d|31..39}
+## hexapod
+1 J1={J1|.1|-8..28} J2={J2|.1|-38..-2} J3={J3|.1|27..63} J4={J4|.1|-18..18} J5={J5|.1|12..48} J6={J6|.1|-18..18}
+## reflow
+1 Time: {Time<s>|d|1..500}s  Temp: {Temp<C>|.1|132..168}C  Target: {Target<C>|d|150..150}C  PWM: {PWM|3d|60..180}  Stage: {=Preheat/Soak/Reflow*7}
+## solder_station
+1 T_set={T_set|d|350..350} T_now={T_now|d|343..355} ADC={ADC|d|1680..1920} PWM={PWM<%%>|d|15..75}%%
+## espresso
+1 Boiler {Boiler<°C>|.1|91..95}°C | Pressure {Pressure<bar>|.1|8.2..9.8} bar | Flow {Flow<ml/s>|.1|1.2..2.8} ml/s | {=BREW/IDLE*7}
+## audio_db
+1 dB: {dB|.1|43..67}  RMS: {RMS|.4|0.01..0.03}  Peak: {Peak|.4|0.1..0.3}
+## touch_values
+1 Touch: T0={Touch.T0|d|48..72} T1={Touch.T1|d|49..73} T2={Touch.T2|d|50..74}
+## touch_ads
+1 X={X|4d|40..200}  Y={Y|4d|80..240}  P={P|4d|420..780}
+## button_count
+1 Button pressed, count = {count|d|1..500}
+## servo_sweep
+1 Servo angle: {Servo angle<°>|d|10..170}°
+## gas_alarm
+1 Gas Value: {Gas Value|d|200..400} - {=Safe/Warning/DANGER*7}
+## fan_ctl
+1 CPU: {CPU<C>|d|47..63}C  FAN: {FAN[0]<RPM>|d|2200..2600} RPM ({FAN[1]<%>|d|27..63}%)
+## tacho_two
+1 FAN1 {FAN1<RPM>|d|2200..2600} RPM FAN2 {FAN2<RPM>|d|2100..2500} RPM
+## wifi_scan
+1 RSSI: {RSSI<dBm>|d|-71..-51} dBm ({=Good/Fair/Weak*7})
+## ble_link
+1 conn {conn|d|1..1} rssi {rssi|d|-71..-51} mtu {mtu|d|247..247}
+## nrf_log_b2
+1 <info> app: Temperature: {Temperature|d|19..31}, Battery: {Battery<mV>|d|2940..3060} mV
+## zephyr
+1 [{!|08d|100..90000}] <inf> main: temp {temp|.2|21..29} hum {hum|.2|37..53}
+## zephyr_sample
+1 [{@hms},000] <inf> sensor: Temp: {Temp<C>|.2|21..29} C; Press: {Press<kPa>|.3|100.9..101.7} kPa; Humidity: {Humidity<%RH>|.2|37..53} %RH
+## tiny_float_split
+1 Temp = {Temp<C>|d|19..31} C  RH = {RH<%>|d|37..53} %  DewPt = {DewPt<C>|.1|8..16} C
+## dbg_brackets
+1 [DBG] adc[0]={adc[0]|d|1600..2400}, adc[1]={adc[1]|d|1700..2500}, adc[2]={adc[2]|d|500..1300}
+## fsm_loop
+1 [STATE:{=INIT/RUN/HOLD*7}] pos={pos|d|600..1800} vel={vel|d|12..48}
+## fft_peak
+1 Peak frequency: {Peak frequency<Hz>|.2|428..452} Hz, magnitude: {magnitude|.1|900..1500}
+## sign_plus
+1 ang:{ang|+.2|-18..18} rate:{rate|+.2|-60..60} out:{out|+d|-600..600}
+## mixed_en_cn
+1 电机M1 speed:{电机M1.speed<rpm>|d|1080..1320}rpm current:{电机M1.current<A>|.2|0.6..1.8}A
+1 电机M2 speed:{电机M2.speed<rpm>|d|980..1220}rpm current:{电机M2.current<A>|.2|0.7..1.9}A
+## cn_fullwidth_colon_comma
+1 电压：{电压<V>|.2|11.7..12.5}V，电流：{电流<A>|.2|0.6..1.8}A，功率：{功率<W>|.1|8..20}W，温度：{温度<℃>|.1|31..39}℃
+## cn_equals_semicolon
+1 速度={速度|d|60..180};角度={角度|.1|-8..28};距离={距离|d|200..440}
+## cn_plain
+1 距离是{距离是<厘米>|d|200..440}厘米
+## cn_boot
+0 系统初始化完成
+0 等待WiFi连接...
+0 连接成功，IP:192.168.1.23
+1 环境温度:{环境温度|.1|21..29} 水温:{水温|.1|27..35} 水位:{水位<%>|d|37..73}% PH:{PH|.2|6.6..7.4}
+## arrow
+1 sensor -> temp: {temp|.1|21..29}, hum: {hum|.1|37..53}
+## raw_filtered
+1 raw = {raw|d|1600..2400}	filtered = {filtered|.1|1760..2240}
+## e_batt_pct
+1 Battery: {Battery[0]<V>|.2|3.7..4.1}V ({Battery[1]<%>|d|68..92}%)
+## e_status_tail_kv
+1 Temp: {Temp<C>|.1|21..29}C Hum: {Hum<%>|.1|37..53}% {=OK/WARN*7}
+## e_status_tail_kv2
+1 rpm={rpm|d|1100..1300} duty={duty|d|27..63} {=RUN/STOP/FAULT*7}
+## e_status_cn_tail
+1 温度:{温度<℃>|.1|21..29}℃ 湿度:{湿度<%>|.1|37..53}% {=正常/报警*7}
+## e_arrow
+1 adc -> {adc|d|1600..2400}
+## e_arrow2
+1 raw {raw[0]|d|1600..2400} -> {raw[1]<V>|.3|1.2..2} V
+## e_pct_only
+1 {_<%>|d|27..63}%
+## e_volt_only
+1 {_<V>|.3|1.2..2}V
+## e_volt_only_sp
+1 {_<V>|.3|1.2..2} V
+## e_two_unit_cols
+1 {_<C>|.2|21..29}C {_<%>|.2|37..53}%
+## e_two_unit_comma
+1 {_<V>|.2|11.4..12.6}V, {_<A>|.2|0.6..1.8}A, {_<W>|.1|8..20}W
+## e_two_unit_tab
+1 {_<V>|.2|11.4..12.6} V	{_<A>|.2|0.6..1.8} A	{_<C>|.1|21..29} C
+## e_task_id
+1 Task 1 running, count={count|d|1..500}
+1 Task 2 running, count={count|d|1..500}
+## e_pid_print3
+1 Kp:{Kp|.2|1.5..1.5}  Ki:{Ki|.2|0.1..0.1}  Kd:{Kd|.2|0.3..0.3}
+1 Target:{Target|.2|100..100}  Actual:{Actual|.2|82..118}  Out:{Out|.2|20..80}
+## e_pid_err_series
+1 e(k)={e<k>|.2|-8..8} e(k-1)={e(k-1)|.2|-8..8} u={u|.2|20..80}
+## e_foc_dq_units
+1 Id: {Id<A>|.2|-0.4..0.4}A Iq: {Iq<A>|.2|0.6..1.8}A Udc: {Udc<V>|.1|23.2..24.8}V Speed: {Speed<RPM>|.0|1100..1300}RPM
+## e_ff_adc_name_idx
+1 CH0:{CH0|d|1600..2400} CH1:{CH1|d|1700..2500} CH2:{CH2|d|500..1300} CH3:{CH3|d|1500..2300}
+## e_ch_v
+1 CH0:{CH0<V>|.3|1.2..2}V CH1:{CH1<V>|.3|1.3..2.1}V CH2:{CH2<V>|.3|1.4..2.2}V
+## e_oled_mirror
+1 T:{T<C>|.1|21..29}C H:{H<%>|.1|37..53}% L:{L|d|180..420}
+## e_led
+0 LED Blink start
+1 adc={adc|d|1600..2400},led={led|d|0..1}
+## e_wildfire_mpu
+1  accel x: {accel.x|d|-500..700} y: {accel.y|d|-700..500} z: {accel.z|d|15784..16984}
+1  gyro  x: {gyro.x|d|-180..180} y: {gyro.y|d|-180..180} z: {gyro.z|d|-180..180}
+1  temp : {temp|.2|31..35}
+## e_wildfire_mpu2
+1 加速度：{加速度[0]|8d|-500..700}{加速度[1]|8d|-700..500}{加速度[2]|8d|15784..16984}    陀螺仪：{陀螺仪[0]|8d|-180..180}{陀螺仪[1]|8d|-180..180}{陀螺仪[2]|8d|-180..180}    温度{温度|8.2|31..35}
+## e_wildfire_adc3
+1  ADC1 value = {ADC1.value<V>|.6|1.2..2} V 
+1  ADC2 value = {ADC2.value<V>|.6|2.2..3} V 
+## e_atk_pwm
+1 PWM VAL:{PWM VAL|d|120..480}
+## e_atk_cap
+1 HIGH:{HIGH<us>|d|50200..53800} us
+## e_atk_light
+1 LSENS_VAL:{LSENS_VAL|d|27..63}
+## e_atk_ds18b20
+1 温度:{温度<C>|.1|21..29}C
+## e_atk_ap3216
+1 IR:{IR|d|2..22}	PS:{PS|d|180..420}	ALS:{ALS|d|60..180}
+## e_jkd_dual
+1 A:{A|d|1600..2400}	B:{B|d|1700..2500}
+## e_esp_bat
+1 Battery voltage: {Battery voltage<V>|.2|3.7..4.1} V, level: {level<%>|d|68..92} %, charging: {=yes/no*7}
+## e_esp_ble_hr
+1 Heart Rate: {Heart Rate<BPM>|d|59..91} BPM | SpO2: {SpO2<%>|d|95..99} %
+## e_esp_ntp
+1 {@clock} -> Temperature: {Temperature<C>|.1|21..29} *C, Humidity: {Humidity<%>|.1|37..53} %
+## e_esp_deep
+0 Boot number: 3
+0 Wakeup caused by timer
+1 Battery: {Battery<mV>|d|3820..3980} mV	Temp: {Temp|.2|21..29}
+## e_esp_task_core
+1 Task1 running on core {!|d|0..0}, value: {value|d|200..400}
+## e_esp_cam
+1 JPG: {JPG[0]<B>|d|13200..16800}B {JPG[1]<ms>|d|42..78}ms ({JPG[2]<fps>|.1|11..19}fps)
+## e_esp_mem
+1 [MEM] free={free|d|230200..233800} min={min|d|208200..211800} frag={frag<%>|d|6..18}%
+## e_esp_i2s
+1 RMS: {RMS|d|600..1800}, dB: {dB|.2|43..67}
+## e_esp_touch
+1 I ({@}) Touch pad: T0:[{Touch pad.T0|4d|1140..1260}] T4:[{Touch pad.T4|4d|1040..1160}] T5:[{Touch pad.T5|4d|940..1060}] 
+## e_esp_bme680
+1 Temperature = {Temperature<C>|.2|21..29} *C, Pressure = {Pressure<hPa>|.2|1006..1018} hPa, Humidity = {Humidity<%>|.2|37..53} %, Gas = {Gas<KOhms>|.2|36..68} KOhms
+## e_bsec
+1 {_|d|100..90000}, {_|.2|10..90}, {_|d|0..3}, {_|.2|27..63}, {_|.2|480..720}, {_|.2|21..29}, {_|.2|37..53}
+## e_bsec_head ordered bare
+0 Timestamp [ms], raw temperature [°C], pressure [hPa], raw relative humidity [%], gas [Ohm]
+1 {Timestamp<ms>|d|100..90000}, {raw temperature<°C>|.2|21..29}, {pressure<hPa>|.2|1006..1018}, {raw relative humidity<%>|.2|37..53}, {gas<Ohm>|.2|50400..53600}
+## e_aht20
+1 Temperature: {Temperature<degrees>|.2|21..29} degrees C
+1 Humidity: {Humidity<%>|.2|37..53}% rH
+## e_si7021
+1 Humidity:    {Humidity|.2|37..53}	Temperature: {Temperature|.2|21..29}
+## e_tsl2591
+1 [ {@} ms ] IR: {IR|d|60..180}  Full: {Full|d|720..1080}  Visible: {Visible|d|600..960}  Lux: {Lux|.6|190..430}
+## e_lis3dh
+1 X:  {X[0]|d|-480..720} 	Y:  {Y[0]|d|-720..480} 	Z:  {Z[0]|d|15600..16800}		X: 	{X[1]|.2|-0.5..1.1} 	Y: 	{Y[1]|.2|-1.1..0.5} 	Z: 	{Z[1]<m/s^2>|.2|9.2..10.4} m/s^2 
+## e_l3gd20
+1 X: {X|.2|-4..4}  Y: {Y|.2|-4..4}  Z: {Z<rad/s>|.2|-4..4}  rad/s
+## e_hx711_cn
+1 实际重量：{实际重量<g>|d|155..275}g  原始值：{原始值|d|8419200..8422800}
+## e_rfid
+1 Card UID: 04 A3 1B 22
+1 Weight: {Weight<g>|.1|155..275} g
+## e_node_tag
+1 Node1 T={Node1.T|.1|21..29} H={Node1.H|.1|37..53}
+1 Node2 T={Node2.T|.1|31..39} H={Node2.H|.1|57..73}
+## e_sensor_n
+1 Sensor 1: {Sensor 1<C>|.2|21..29} C
+1 Sensor 2: {Sensor 2<C>|.2|24..32} C
+1 Sensor 3: {Sensor 3<C>|.2|27..35} C
+## e_sensor_br
+1 Sensor[0] = {Sensor[0]|.2|21..29}
+1 Sensor[1] = {Sensor[1]|.2|24..32}
+## e_inverter
+1 Vac={Vac<V>|.1|215..227}V Iac={Iac<A>|.2|2.2..4.2}A Fac={Fac<Hz>|.2|49.9..50.1}Hz Vdc={Vdc<V>|.1|370..390}V Pout={Pout<W>|d|520..880}W Temp={Temp<C>|.1|39..51}C State={=GRID/OFFGRID*7}
+## e_pfc
+1 Vin_rms: {Vin_rms<V>|.1|215..227} V | Iin_rms: {Iin_rms<A>|.2|2.2..4.2} A | PF: {PF|.3|0.96..1} | Vbus: {Vbus<V>|.1|382..398} V
+## e_loadtest
+1 Set: {Set<A>|.2|1..1}A  Meas: {Meas<A>|.3|0.96..1.04}A  Volt: {Volt<V>|.3|4.9..5.1}V  mAh: {mAh|d|1020..1380}  Wh: {Wh|.2|3.8..6.2}
+## e_eload_tab ordered bare
+1 time	V	A	mAh
+1 {time|d|1..500}	{V|.3|4.9..5.1}	{A|.3|0.96..1.04}	{mAh|d|1020..1380}
+## e_heater_state
+1 T={T|.1|167..203} SP={SP|.1|200..200} OUT={OUT|d|5..85} {=HEATING/HOLD*7}
+## e_incubator
+1 Temp: {Temp<C>|.2|37.1..37.9} C, Humidity: {Humidity<%>|.1|49..61} %, Heater: {=ON/OFF*7}, Fan: {=ON/OFF*7}, Day: {Day|d|3..3}
+## e_mission
+1 [NAV] WP {WP|d|3..3} dist {dist|.1|24..60} hdg {hdg|.1|120..240} spd {spd|.1|2..6}
+## e_opticalflow
+1 flow_x={flow_x|d|-60..60} flow_y={flow_y|d|-60..60} quality={quality|d|60..180} height={height<m>|.2|0.8..1.6}m
+## e_uwb
+1 dist: {dist<m>|.2|2..4.4}m	power: {power<dBm>|.1|-84..-72} dBm
+## e_uwb_pos
+1 Pos: ({Pos[0]|.2|2..4.4}, {Pos[1]|.2|0..2.4}, {Pos[2]|.2|0.8..1.2})
+## e_cn_pos
+1 坐标：({坐标[0]|d|200..440},{坐标[1]|d|0..240}) 面积：{面积|d|1800..2600}
+## e_cn_balance
+1 直立环:{直立环|d|-1500..2100} 速度环:{速度环|d|-570..630} 转向环:{转向环|d|-180..180} 角度:{角度|.2|-7..9}
+## e_cn_power
+1 输入电压：{输入电压|.2|23.4..24.6} 输出电压：{输出电压|.2|11.8..12.2} 输出电流：{输出电流|.2|0.6..1.8} 效率：{效率<%>|.1|87..95}%
+## e_cn_time
+1 运行时间：{运行时间<秒>|d|1..500}秒，温度：{温度<℃>|.1|21..29}℃，转速：{转速<转/分>|d|1100..1300}转/分
+## e_cn_water
+1 水位高度：{水位高度<cm>|.1|6..18}cm  水温：{水温<℃>|.1|21..29}℃  浊度：{浊度<NTU>|d|60..180}NTU
+## e_cn_no_unit_list
+1 温度={温度|.1|21..29},湿度={湿度|.1|37..53},CO2={CO2|d|480..720},甲醛={甲醛|.3|0.01..0.05}
+## e_cn_alarm_line
+1 烟雾浓度:{烟雾浓度<ppm>|d|60..180}ppm
+e 烟雾超标！报警！
+## e_cn_space
+1 温度 {温度|.1|21..29} 湿度 {湿度|.1|37..53} 光照 {光照|d|180..420}
+## e_cn_pipe
+1 温度 {温度<℃>|.1|21..29}℃ | 湿度 {湿度<%>|.1|37..53}% | 光照 {光照<lx>|d|180..420}lx
+## e_cn_header_tab ordered bare
+0 时间	电压	电流	功率
+1 {时间|d|100..90000}	{电压|.2|11.4..12.6}	{电流|.2|0.6..1.8}	{功率|.2|8..20}
+## e_section
+1 === Sensor Data ===
+1 Temp   : {Temp<C>|.1|21..29} C
+1 Hum    : {Hum<%>|.1|37..53} %
+1 === Motor Data ===
+1 Speed  : {Speed<RPM>|d|1100..1300} RPM
+1 Current: {Current<A>|.2|0.6..1.8} A
+1 ===================
+## e_tree
+1 |- Temp: {Temp|.1|21..29}
+1 |- Hum: {Hum|.1|37..53}
+1 `- Light: {Light|d|180..420}
+## e_boxed bare
+1 +------+-------+
+1 | Temp | {Temp|5.1|21..29} |
+1 | Hum  | {Hum|5.1|37..53} |
+1 +------+-------+
+## e_star
+1 *** Speed: {Speed|d|1100..1300} ***
+## e_quoted_csv
+1 "{_|.1|21..29}","{_|.1|37..53}"
+## e_semicolon
+1 {_|d|180..420};{_|d|280..520};{_|d|380..620}
+## e_semicolon_kv
+1 a={a|d|180..420};b={b|d|280..520};c={c|d|380..620};
+## e_amp
+1 temp={temp|.1|21..29}&hum={hum|.1|37..53}&light={light|d|180..420}
+## e_url
+1 GET /update?api_key=ABCDEF&field1={field1|.1|21..29}&field2={field2|.1|37..53}
+## e_colon_nums
+1 {_|d|180..420}:{_|d|280..520}
+## e_paren_xy
+1 ({_|d|180..420},{_|d|280..520})
+## e_paren_xyz
+1 ({_|.2|-0.1..0.7}, {_|.2|0..0.8}, {_|.2|9.4..10.2})
+## e_br_list
+1 [{_|d|180..420}, {_|d|280..520}, {_|d|380..620}]
+## e_hex_adc
+1 ADC: 0x{ADC[0]|03X|1600..2400} ({ADC[1]<V>|.2|1.2..2}V)
+## e_debug_line
+1 DEBUG: x = {x|d|180..420}, y = {y|d|280..520}
+## e_main_c
+1 main.c:120 speed={speed|d|1100..1300} cur={cur|d|200..400}
+## e_func
+1 [motor_task] speed: {speed|d|1100..1300}, target: {target|d|1200..1200}
+## e_dbg_func
+1 app_main(): temp = {temp|.2|21..29}
+## e_info
+1 INFO: Temperature is {Temperature<C>|.1|21..29} C
+## e_log_dt
+1 2026-03-12 {@clock}.123 [INFO] temp={temp|.1|21..29} hum={hum|.1|37..53}
+## e_log_dt2
+1 [{@clock}] Temp: {Temp<C>|.1|21..29} C, Hum: {Hum<%>|.1|37..53} %
+## e_us
+1 {@}us: {_|d|1600..2400}
+## e_ms_comma
+1 {_|d|100..90000}, {_|d|1600..2400}, {_|.3|1.2..2}
+## e_ms_colon
+1 {_|d|100..90000}: {_|d|1600..2400}
+## e_dt_us
+1 loop time: {loop time<us>|d|940..1020} us, max: {max<us>|d|1160..1240} us
+## e_minmax_sp
+1 Min: {Min|d|1800..2000}  Max: {Max|d|2000..2200}  Avg: {Avg|.1|1900..2100}  P-P: {P-P|d|160..240}
+## e_vmax
+1 Vmax={Vmax<V>|.2|2.7..3.5}V,Vmin={Vmin<V>|.2|0..0.2}V,Vpp={Vpp<V>|.2|2.6..3.4}V
+## e_servo_deg
+1 servo1:{servo1|d|30..150} servo2:{servo2|d|30..150} servo3:{servo3|d|30..150}
+## e_arm
+1 Base:{Base<°>|d|30..150}° Shoulder:{Shoulder<°>|d|-15..105}° Elbow:{Elbow<°>|d|60..180}°
+## e_ps2_sp
+1 LX {LX|d|8..248} LY {LY|d|8..248} RX {RX|d|8..248} RY {RY|d|8..248}
+## e_nrf24
+1 Received: {Received|d|332..692} RSSI OK
+## e_nrf24_xy
+1 X = {X|d|332..692}  Y = {Y|d|332..692}  Btn = {Btn|d|0..1}
+## e_sd
+0 Initializing SD card...initialization done.
+1 Writing: {Writing[0]|.2|21..29},{Writing[1]|.2|37..53}
+## e_lcd_dup
+1 Voltage = {Voltage|.2|11.4..12.6}   Current = {Current|.2|0.6..1.8}
+1 Power = {Power|.2|8..20}   Energy = {Energy|.3|1.4..2.6}
+## e_calib
+0 Calibrating...
+0 Offsets: 12 -34 1021 5 6 7
+1 ax {ax|.2|-0.1..0.7} ay {ay|.2|0..0.8} az {az|.2|0.8..1.2} gx {gx|.2|-3.7..4.3} gy {gy|.2|-3.6..4.4} gz {gz|.2|-3..5}
+## e_gyro_z
+1 Z: {Z<deg/s>|.2|-60..60} deg/s  Angle: {Angle<deg>|.1|30..150} deg
+## e_ina_mv_ma
+1 {_<mV>|d|4920..5080}mV {_<mA>|d|180..420}mA {_<mW>|d|1320..1680}mW
+## e_bus_lines
+1 Bus voltage {Bus voltage<V>|.2|11.4..12.6} V
+1 Current {Current<mA>|.2|19..43} mA
+## e_gps_speed
+1 lat={lat|.6|31.228..31.232} lon={lon|.6|121.468..121.472} spd={spd<km/h>|.1|6..18}km/h sats={sats|d|5..13} fix={fix|d|3..3}
+## e_rc_ch
+1 CH1:{CH1|4d|1320..1680} CH2:{CH2|4d|1320..1680} CH3:{CH3|4d|1320..1680} CH4:{CH4|4d|1320..1680} CH5:{CH5|4d|1000..1000} CH6:{CH6|4d|2000..2000}

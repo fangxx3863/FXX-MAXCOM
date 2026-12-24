@@ -5,17 +5,18 @@
 //! SGR 之外的序列（光标移动 CSI / 操作系统命令 OSC / 裸 ESC）不可渲染，直接丢弃；
 //! 输出段拼接 === 原始文本剥离全部控制码后的内容（不泄露 `[31m`，不改日志原文）。
 
-use crate::ansistrip::ansi_slice;
+use crate::ansistrip::elements;
 use crate::colorize::palette::BASIC_COLORS;
-use ansitok::{parse_ansi, ElementKind};
+use ansitok::ElementKind;
+use std::borrow::Cow;
 
 use super::ColoredSegment;
 
 /// 当前累积的 SGR 渲染样式。
 #[derive(Debug, Clone, Default)]
 struct SgrStyle {
-    fg: Option<String>, // 命名色（"red" / "bright_cyan"）或 `#RRGGBB`
-    bg: Option<String>,
+    fg: Option<Cow<'static, str>>, // 命名色（"red" / "bright_cyan"）或 `#RRGGBB`
+    bg: Option<Cow<'static, str>>,
     bold: bool,
 }
 
@@ -35,12 +36,12 @@ pub fn parse_ansi_segments(text: &str) -> Vec<ColoredSegment> {
     let mut out = Vec::new();
     let mut style = SgrStyle::default();
     let mut buf = String::new();
-    for e in parse_ansi(text) {
-        match e.kind() {
-            ElementKind::Text => buf.push_str(ansi_slice(text, e.start(), e.end())),
+    for (kind, part) in elements(text) {
+        match kind {
+            ElementKind::Text => buf.push_str(part),
             ElementKind::Sgr => {
                 flush(&mut buf, &style, &mut out);
-                apply_sgr(ansi_slice(text, e.start(), e.end()), &mut style);
+                apply_sgr(part, &mut style);
             }
             // CSI / OSC / 裸 ESC：无可渲染样式，丢弃（不清文本段，避免无谓分段）
             _ => {}
@@ -103,10 +104,10 @@ fn apply_sgr(seq: &str, style: &mut SgrStyle) {
             22 => style.bold = false,
             39 => style.fg = None, // 默认前景
             49 => style.bg = None, // 默认背景
-            30..=37 => style.fg = Some(NORM[(code as usize) - 30].to_string()),
-            90..=97 => style.fg = Some(BRIGHT[(code as usize) - 90].to_string()),
-            40..=47 => style.bg = Some(NORM[(code as usize) - 40].to_string()),
-            100..=107 => style.bg = Some(BRIGHT[(code as usize) - 100].to_string()),
+            30..=37 => style.fg = Some(NORM[(code as usize) - 30].into()),
+            90..=97 => style.fg = Some(BRIGHT[(code as usize) - 90].into()),
+            40..=47 => style.bg = Some(NORM[(code as usize) - 40].into()),
+            100..=107 => style.bg = Some(BRIGHT[(code as usize) - 100].into()),
             38 | 48 => {
                 let is_bg = code == 48;
                 match parts.get(idx + 1).and_then(|s| parse_u(s)) {
@@ -115,9 +116,9 @@ fn apply_sgr(seq: &str, style: &mut SgrStyle) {
                         if let Some(n) = parts.get(idx + 2).and_then(|s| parse_u(s)) {
                             let hex = xterm_hex(n);
                             if is_bg {
-                                style.bg = Some(hex);
+                                style.bg = Some(hex.into());
                             } else {
-                                style.fg = Some(hex);
+                                style.fg = Some(hex.into());
                             }
                         }
                         idx += 2;
@@ -130,9 +131,9 @@ fn apply_sgr(seq: &str, style: &mut SgrStyle) {
                         if let (Some(r), Some(g), Some(b)) = (r, g, b) {
                             let hex = format!("#{0:02X}{1:02X}{2:02X}", r as u8, g as u8, b as u8);
                             if is_bg {
-                                style.bg = Some(hex);
+                                style.bg = Some(hex.into());
                             } else {
-                                style.fg = Some(hex);
+                                style.fg = Some(hex.into());
                             }
                         }
                         idx += 4;

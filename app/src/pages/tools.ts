@@ -1,6 +1,8 @@
 // 工具页：左侧栏「工具」入口。以卡片目录 + 详情页方式提供嵌入式常用计算器。
 // 每个工具注册一个 ToolDef（标题/图标/说明/构建器）。构建器返回 ToolController，负责自己的 DOM 与事件。
 import { t } from "../i18n";
+import { icon, type IconName } from "../icons";
+import { writeClipboard } from "../contextmenu";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { toolDiagram, toolDiagramVariant } from "../tools-diagrams";
@@ -43,7 +45,7 @@ export interface ToolController {
 
 export interface ToolDef {
   id: string;
-  icon: string;
+  icon: IconName;
   title: string;
   desc: string;
   build: (host: HTMLElement) => ToolController;
@@ -59,7 +61,9 @@ function fmt(v: number, digits = 6): string {
   if (!Number.isFinite(v)) return "—";
   if (v === 0) return "0";
   if (Math.abs(v) >= 1e12 || (Math.abs(v) < 1e-6 && Math.abs(v) > 0)) return v.toExponential(4);
-  const s = v.toFixed(digits);
+  // 小于 1 时按有效数字留位：固定 6 位小数会把 0.0000025 显示成 0.000003
+  const lead = Math.abs(v) < 1 ? -1 - Math.floor(Math.log10(Math.abs(v))) : 0;
+  const s = v.toFixed(digits + lead);
   return s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
 }
 
@@ -450,7 +454,7 @@ function buildCapacitanceConversion(host: HTMLElement): ToolController {
   const capUnit = (id: string) => CAP_UNITS.find((x) => x.id === id) ?? CAP_UNITS[0];
 
   // 以 pF 为基准重算：输出（选单位）、等值结果行，并把三位代码联动更新。
-  // 联动修正：之前改 pF/nF/µF/F 不更新下面三位代码；现由 输入×单位 ⇒ pF ⇒ capEncode3 同步。
+  // 联动修正：之前改 pF/nF/µF/F 不更新下面三位代码；现由 输入×单位 → pF → capEncode3 同步。
   const render = (pf: number, fromCodeSrc?: string) => {
     if (!Number.isFinite(pf) || pf <= 0) {
       output.value = "";
@@ -463,7 +467,7 @@ function buildCapacitanceConversion(host: HTMLElement): ToolController {
     code.value = fromCodeSrc ?? (c3 ?? "");
     result.textContent =
       `${fmtCap(pf)} = ${fmt(pf)} pF / ${fmt(pf / 1e3)} nF / ${fmt(pf / 1e6)} µF / ${fmt(pf / 1e12)} F` +
-      (c3 ? ` · 代码 ${c3}` : " (不可编码三位代码)");
+      ` · ${c3 ? t("tools.cap.code3", { code: c3 }) : t("tools.cap.noCode3")}`;
   };
 
   const fromInput = () => {
@@ -1110,7 +1114,7 @@ function buildColorCode(host: HTMLElement): ToolController {
   host.innerHTML = `
     <div class="tool-panel">
       <div class="tool-grid">
-        <div class="tool-field"><label>${t("tools.cc.band")}</label><select id="cc-band" class="tool-sel proto-in"><option value="4" selected>4 环</option><option value="5">5 环</option><option value="6">6 环</option></select></div>
+        <div class="tool-field"><label>${t("tools.cc.band")}</label><select id="cc-band" class="tool-sel proto-in">${[4, 5, 6].map((n) => `<option value="${n}">${t("tools.cc.bands", { n })}</option>`).join("")}</select></div>
         <div class="tool-field"><label>${t("tools.cc.d1")}</label><select id="cc-a" class="proto-in">${opt(digits,1)}</select></div>
         <div class="tool-field"><label>${t("tools.cc.d2")}</label><select id="cc-b" class="proto-in">${opt(digits,0)}</select></div>
         <div class="tool-field" id="cc-d3f"><label>${t("tools.cc.d3")}</label><select id="cc-d3" class="proto-in">${opt(digits,0)}</select></div>
@@ -1137,7 +1141,7 @@ function buildColorCode(host: HTMLElement): ToolController {
     let sig3 = "";
     if (cur >= 5) {
       const d3 = get("#cc-d3");
-      sig3 = d3[0] + " ";
+      sig3 = colorName(d3[0]) + " ";
       value = (d1[1] * 100 + d2[1] * 10 + d3[1]) * 10 ** m[1];
     } else {
       value = (d1[1] * 10 + d2[1]) * 10 ** m[1];
@@ -1145,7 +1149,7 @@ function buildColorCode(host: HTMLElement): ToolController {
     let msg = `${colorName(d1[0])} ${colorName(d2[0])} ${sig3}${colorName(m[0])} ${colorName(tol[0])} = ${fmtOhm(value)} ${tol[2]}`;
     if (cur >= 6) {
       const tc = tempcoef[g("#cc-tc")];
-      msg += `（${colorName(tc[0])} ${tc[1]} ppm/K）`;
+      msg += ` (${colorName(tc[0])} ${tc[1]} ppm/K)`;
     }
     res.textContent = msg;
   };
@@ -1426,8 +1430,7 @@ function buildTraceImpedance(host: HTMLElement): ToolController {
       outEl.value = res.w !== undefined ? fmt(res.w * 0.0254) : "";
       out2El.value = res.w !== undefined ? fmt(res.w) : "";
     }
-    outEl.title = res.warn ?? "";
-    out2El.title = res.warn ?? "";
+    outEl.title = out2El.title = res.warn ? t(`tools.trace.warn.${res.warn}`) : "";
   };
   const render = () => {
     const topo = typeEl.value as TraceTopo;
@@ -2290,17 +2293,17 @@ function buildChecksum(host: HTMLElement): ToolController {
     }
   };
 
+  let copyTimer = 0;
   const doCopy = async (what: string) => {
-    try {
-      await navigator.clipboard.writeText(what);
-      if (!what) return;
-      const btn = what === lastResult ? copyEl : copyFullEl;
-      const old = btn.textContent;
-      btn.textContent = t("tools.checksum.copied");
-      setTimeout(() => { btn.textContent = old; }, 1200);
-    } catch {
-      // 剪贴板不可用（如非安全上下文）：静默，不阻塞
-    }
+    if (!what) return;
+    const ok = await writeClipboard(what);
+    const btn = what === lastResult ? copyEl : copyFullEl;
+    btn.textContent = t(ok ? "tools.checksum.copied" : "settings.mcpCopyFail");
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => {
+      copyEl.textContent = t("tools.checksum.copy");
+      copyFullEl.textContent = t("tools.checksum.copyFull");
+    }, 1200);
   };
 
   algoEl.addEventListener("change", () => { syncAlgoFields(); compute(); renderCrcNote(); });
@@ -2336,45 +2339,45 @@ function buildChecksum(host: HTMLElement): ToolController {
 
 // ── 工具目录 ──
 const TOOLS: ToolDef[] = [
-  { id: "555", icon: "⏱", title: "555 定时器计算器", desc: "根据 R1 和 C1 计算单稳态输出脉冲宽度", build: build555 },
-  { id: "attenuator", icon: "🔽", title: "衰减器计算器", desc: "Pi / 桥T / 反射式 / T 型衰减器电阻计算", build: buildAttenuator },
-  { id: "battery-life", icon: "🔋", title: "电池续航时间计算器", desc: "根据电池容量和负载电流估算续航时间", build: buildBatteryLife },
-  { id: "capacitance-conversion", icon: "⚡", title: "电容换算", desc: "pF/nF/µF/F 换算及三位电容代码解读", build: buildCapacitanceConversion },
-  { id: "capacitor-safe-discharge", icon: "🛡", title: "电容器安全放电计算器", desc: "计算放电时间、初始功率、时间常数和能量", build: buildCapacitorDischarge },
-  { id: "current-divider", icon: "🔀", title: "分流器计算器", desc: "计算多路并联电阻上的分流电流", build: buildCurrentDivider },
-  { id: "voltage-divider", icon: "🔽", title: "分压器计算器", desc: "根据输入电压和 R1/R2 计算输出电压", build: buildVoltageDivider },
-  { id: "dbm-watt", icon: "📶", title: "dBm 和瓦特转换", desc: "dBm 与 mW/W 之间互转", build: buildDbmWatt },
-  { id: "db-linear", icon: "🔁", title: "dB 与线性转换", desc: "电压(20log)/功率(10log)与线性值互转", build: buildDbLinear },
-  { id: "bandwidth", icon: "📈", title: "带宽/上升时间计算", desc: "一阶带宽 BW≈0.35/tr 与上升时间互转", build: buildBandwidth },
-  { id: "audio-db", icon: "🎚", title: "音频电平/声压换算", desc: "Vp/Vpp/Vrms、mW、dBm/dBu/dBV、增益(V/V·dB·Np) 与 dB SPL 声压级互转", build: buildAudioDb },
-  { id: "led-resistor", icon: "💡", title: "LED 串联电阻计算器", desc: "根据电源电压、LED 压降和电流计算限流电阻", build: buildLedResistor },
-  { id: "ohm", icon: "Ω", title: "欧姆定律计算器", desc: "已知电压电流求电阻与功率", build: buildOhm },
-  { id: "filter", icon: "𝍌", title: "低通/高通滤波器计算器", desc: "RC 低通/高通截止频率计算", build: buildFilter },
-  { id: "number-base", icon: "🔢", title: "数制转换", desc: "二进制/八进制/十进制/十六进制互转", build: buildNumberBase },
-  { id: "parallel-series-cap", icon: "≋", title: "串联和并联电容器计算器", desc: "多个电容器的串联/并联总容量", build: buildParallelSeriesCapacitor },
-  { id: "parallel-series-res", icon: "⌁", title: "并联和串联电阻器计算器", desc: "多个电阻器的串联/并联总电阻", build: buildParallelSeriesResistor },
-  { id: "reactance", icon: "Ω", title: "电抗计算器", desc: "计算感抗 XL、容抗 XC 与导纳", build: buildReactance },
-  { id: "smd-resistor", icon: "🔖", title: "SMD 电阻器代码计算器", desc: "三位/四位代码与 EIA-96 代码解读", build: buildSmdResistor },
-  { id: "smd-capacitor", icon: "🔖", title: "SMD 电容器代码计算器", desc: "三位电容代码换算", build: buildSmdCapacitor },
-  { id: "color-code", icon: "🌈", title: "电阻器色码计算器", desc: "四/五/六环电阻色环值计算", build: buildColorCode },
-  { id: "thermistor", icon: "🌡", title: "热敏电阻计算器", desc: "NTC B 值温度换算", build: buildThermistor },
-  { id: "time-constant", icon: "⏳", title: "时间常数计算器", desc: "RC 电路时间常数 τ 计算", build: buildTimeConstant },
-  { id: "three-phase", icon: "〰", title: "三相功率计算器", desc: "三相交流系统的视在/有功/无功功率", build: buildThreePhase },
-  { id: "frequency-wavelength", icon: "📡", title: "频率波长换算", desc: "频率与真空波长互转", build: buildFrequencyWavelength },
-  { id: "wire-gauge", icon: "🧵", title: "线径换算器", desc: "AWG 与英寸/毫米/圆密耳换算", build: buildWireGauge },
-  { id: "trace-impedance", icon: "🛤", title: "走线阻抗计算器", desc: "微带线/带状线等 7 种结构特性阻抗与线宽互算（含嵌入与耦合型）", build: buildTraceImpedance },
-  { id: "pcb-trace-width", icon: "📐", title: "PCB 印制线宽度计算器", desc: "基于 IPC-2221 的载流线宽估算", build: buildPcbTraceWidth },
-  { id: "length", icon: "📏", title: "长度换算", desc: "毫米/厘米/米/英寸/密耳/英尺/码/英里互转", build: (h) => buildUnitConverter(h, UNITS.length, "mm", "mil", "mm") },
-  { id: "weight", icon: "⚖", title: "重量换算", desc: "毫克/克/千克/吨/盎司/磅互转", build: (h) => buildUnitConverter(h, UNITS.weight, "g", "oz", "g") },
-  { id: "volume", icon: "🧪", title: "体积和容量换算", desc: "毫升/升/立方米/美制加仑互转", build: (h) => buildUnitConverter(h, UNITS.volume, "ml", "l", "mL") },
-  { id: "temperature", icon: "🌡", title: "温度换算", desc: "摄氏/华氏/开尔文互转", build: (h) => buildUnitConverter(h, UNITS.temperature, "c", "f", "°C") },
-  { id: "pressure", icon: "🗜", title: "压力换算", desc: "Pa/kPa/MPa/bar/atm/psi/mmHg 互转", build: (h) => buildUnitConverter(h, UNITS.pressure, "kpa", "psi", "kPa") },
-  { id: "energy", icon: "⚡", title: "能量换算", desc: "J/kJ/Wh/kWh/BTU/cal/kcal 互转", build: (h) => buildUnitConverter(h, UNITS.energy, "j", "kwh", "J") },
-  { id: "force", icon: "💪", title: "力的换算", desc: "N/kN/mN/kgf/lbf 互转", build: (h) => buildUnitConverter(h, UNITS.force, "n", "lbf", "N") },
-  { id: "power", icon: "🔌", title: "功率换算", desc: "mW/W/kW/hp/PS 互转", build: (h) => buildUnitConverter(h, UNITS.power, "w", "hp", "W") },
-  { id: "inductance", icon: "🔗", title: "电感换算", desc: "nH/µH/mH/H 互转", build: (h) => buildUnitConverter(h, UNITS.inductance, "uh", "nh", "µH") },
-  { id: "fraction", icon: "➗", title: "小数/分数换算", desc: "将小数转换为最接近的分数值", build: buildFraction },
-  { id: "checksum", icon: "🧮", title: "校验计算器", desc: "CRC/校验和/异或/MD5/SHA 校验值计算，支持 HEX/字符串/文件输入与 HEX/DEC/BIN 输出", build: buildChecksum },
+  { id: "555", icon: "ic-555", title: "555 定时器计算器", desc: "根据 R1 和 C1 计算单稳态输出脉冲宽度", build: build555 },
+  { id: "attenuator", icon: "attenuator", title: "衰减器计算器", desc: "Pi / 桥T / 反射式 / T 型衰减器电阻计算", build: buildAttenuator },
+  { id: "battery-life", icon: "battery", title: "电池续航时间计算器", desc: "根据电池容量和负载电流估算续航时间", build: buildBatteryLife },
+  { id: "capacitance-conversion", icon: "capacitor", title: "电容换算", desc: "pF/nF/µF/F 换算及三位电容代码解读", build: buildCapacitanceConversion },
+  { id: "capacitor-safe-discharge", icon: "capacitor-discharge", title: "电容器安全放电计算器", desc: "计算放电时间、初始功率、时间常数和能量", build: buildCapacitorDischarge },
+  { id: "current-divider", icon: "current-divider", title: "分流器计算器", desc: "计算多路并联电阻上的分流电流", build: buildCurrentDivider },
+  { id: "voltage-divider", icon: "voltage-divider", title: "分压器计算器", desc: "根据输入电压和 R1/R2 计算输出电压", build: buildVoltageDivider },
+  { id: "dbm-watt", icon: "antenna", title: "dBm 和瓦特转换", desc: "dBm 与 mW/W 之间互转", build: buildDbmWatt },
+  { id: "db-linear", icon: "log-linear", title: "dB 与线性转换", desc: "电压(20log)/功率(10log)与线性值互转", build: buildDbLinear },
+  { id: "bandwidth", icon: "rise-time", title: "带宽/上升时间计算", desc: "一阶带宽 BW≈0.35/tr 与上升时间互转", build: buildBandwidth },
+  { id: "audio-db", icon: "speaker", title: "音频电平/声压换算", desc: "Vp/Vpp/Vrms、mW、dBm/dBu/dBV、增益(V/V·dB·Np) 与 dB SPL 声压级互转", build: buildAudioDb },
+  { id: "led-resistor", icon: "led", title: "LED 串联电阻计算器", desc: "根据电源电压、LED 压降和电流计算限流电阻", build: buildLedResistor },
+  { id: "ohm", icon: "ohm", title: "欧姆定律计算器", desc: "已知电压电流求电阻与功率", build: buildOhm },
+  { id: "filter", icon: "filter-curve", title: "低通/高通滤波器计算器", desc: "RC 低通/高通截止频率计算", build: buildFilter },
+  { id: "number-base", icon: "binary", title: "数制转换", desc: "二进制/八进制/十进制/十六进制互转", build: buildNumberBase },
+  { id: "parallel-series-cap", icon: "capacitor-parallel", title: "串联和并联电容器计算器", desc: "多个电容器的串联/并联总容量", build: buildParallelSeriesCapacitor },
+  { id: "parallel-series-res", icon: "resistor-parallel", title: "并联和串联电阻器计算器", desc: "多个电阻器的串联/并联总电阻", build: buildParallelSeriesResistor },
+  { id: "reactance", icon: "reactance", title: "电抗计算器", desc: "计算感抗 XL、容抗 XC 与导纳", build: buildReactance },
+  { id: "smd-resistor", icon: "smd-resistor", title: "SMD 电阻器代码计算器", desc: "三位/四位代码与 EIA-96 代码解读", build: buildSmdResistor },
+  { id: "smd-capacitor", icon: "smd-capacitor", title: "SMD 电容器代码计算器", desc: "三位电容代码换算", build: buildSmdCapacitor },
+  { id: "color-code", icon: "color-bands", title: "电阻器色码计算器", desc: "四/五/六环电阻色环值计算", build: buildColorCode },
+  { id: "thermistor", icon: "thermistor", title: "热敏电阻计算器", desc: "NTC B 值温度换算", build: buildThermistor },
+  { id: "time-constant", icon: "rc-charge", title: "时间常数计算器", desc: "RC 电路时间常数 τ 计算", build: buildTimeConstant },
+  { id: "three-phase", icon: "three-phase", title: "三相功率计算器", desc: "三相交流系统的视在/有功/无功功率", build: buildThreePhase },
+  { id: "frequency-wavelength", icon: "wavelength", title: "频率波长换算", desc: "频率与真空波长互转", build: buildFrequencyWavelength },
+  { id: "wire-gauge", icon: "wire-gauge", title: "线径换算器", desc: "AWG 与英寸/毫米/圆密耳换算", build: buildWireGauge },
+  { id: "trace-impedance", icon: "microstrip", title: "走线阻抗计算器", desc: "微带线/带状线等 7 种结构特性阻抗与线宽互算（含嵌入与耦合型）", build: buildTraceImpedance },
+  { id: "pcb-trace-width", icon: "pcb-trace", title: "PCB 印制线宽度计算器", desc: "基于 IPC-2221 的载流线宽估算", build: buildPcbTraceWidth },
+  { id: "length", icon: "ruler", title: "长度换算", desc: "毫米/厘米/米/英寸/密耳/英尺/码/英里互转", build: (h) => buildUnitConverter(h, UNITS.length, "mm", "mil", "mm") },
+  { id: "weight", icon: "scale", title: "重量换算", desc: "毫克/克/千克/吨/盎司/磅互转", build: (h) => buildUnitConverter(h, UNITS.weight, "g", "oz", "g") },
+  { id: "volume", icon: "beaker", title: "体积和容量换算", desc: "毫升/升/立方米/美制加仑互转", build: (h) => buildUnitConverter(h, UNITS.volume, "ml", "l", "mL") },
+  { id: "temperature", icon: "thermometer", title: "温度换算", desc: "摄氏/华氏/开尔文互转", build: (h) => buildUnitConverter(h, UNITS.temperature, "c", "f", "°C") },
+  { id: "pressure", icon: "gauge", title: "压力换算", desc: "Pa/kPa/MPa/bar/atm/psi/mmHg 互转", build: (h) => buildUnitConverter(h, UNITS.pressure, "kpa", "psi", "kPa") },
+  { id: "energy", icon: "bolt", title: "能量换算", desc: "J/kJ/Wh/kWh/BTU/cal/kcal 互转", build: (h) => buildUnitConverter(h, UNITS.energy, "j", "kwh", "J") },
+  { id: "force", icon: "force", title: "力的换算", desc: "N/kN/mN/kgf/lbf 互转", build: (h) => buildUnitConverter(h, UNITS.force, "n", "lbf", "N") },
+  { id: "power", icon: "plug", title: "功率换算", desc: "mW/W/kW/hp/PS 互转", build: (h) => buildUnitConverter(h, UNITS.power, "w", "hp", "W") },
+  { id: "inductance", icon: "coil", title: "电感换算", desc: "nH/µH/mH/H 互转", build: (h) => buildUnitConverter(h, UNITS.inductance, "uh", "nh", "µH") },
+  { id: "fraction", icon: "fraction", title: "小数/分数换算", desc: "将小数转换为最接近的分数值", build: buildFraction },
+  { id: "checksum", icon: "checksum", title: "校验计算器", desc: "CRC/校验和/异或/MD5/SHA 校验值计算，支持 HEX/字符串/文件输入与 HEX/DEC/BIN 输出", build: buildChecksum },
 ];
 
 // ── 页面 ──
@@ -2400,7 +2403,7 @@ export class ToolsPage {
         <div class="tools-header">
           <h3>${t("tools.catalog")}</h3>
           <p>${t("tools.catalogSub")}</p>
-          <input id="tools-search" class="tools-search" type="search" placeholder="${esc(t("tools.search"))}" autocomplete="off" />
+          <div class="tools-search-wrap">${icon("search")}<input id="tools-search" class="tools-search" type="search" placeholder="${esc(t("tools.search"))}" autocomplete="off" /></div>
         </div>
         <div class="tools-grid" id="tools-grid"></div>
       </div>`;
@@ -2426,11 +2429,11 @@ export class ToolsPage {
       ? list
           .map((tool) => `
             <button class="tool-card" data-tool="${tool.id}">
-              <span class="tool-icon">${tool.icon}</span>
+              <span class="tool-icon">${icon(tool.icon)}</span>
               <span class="tool-title">${esc(tTitle(tool.id))}</span>
               <span class="tool-desc">${esc(tDesc(tool.id))}</span>
             </button>`).join("")
-      : `<div class="tools-empty">${esc(t("tools.empty"))}</div>`;
+      : `<div class="tools-empty empty-state">${esc(t("tools.empty"))}</div>`;
     grid.querySelectorAll<HTMLButtonElement>(".tool-card").forEach((btn) =>
       btn.addEventListener("click", () => this.open(btn.dataset.tool!)),
     );
@@ -2444,8 +2447,8 @@ export class ToolsPage {
     this.root.innerHTML = `
       <div class="tools-page">
         <div class="tools-detail-head">
-          <button id="tools-back" class="ghost">← ${t("tools.back")}</button>
-          <div class="tools-title-line"><span class="tool-icon">${def.icon}</span><h3>${esc(tTitle(def.id))}</h3></div>
+          <button id="tools-back" class="ghost">${icon("arrow-left")}<span>${t("tools.back")}</span></button>
+          <div class="tools-title-line"><span class="tool-icon">${icon(def.icon)}</span><h3>${esc(tTitle(def.id))}</h3></div>
           <p>${esc(tDesc(def.id))}</p>
         </div>
         ${diag ? `<div class="tools-diagram"><img class="tool-diagram" src="${diag}" alt="${esc(tTitle(def.id))} ${t("tools.diagramAlt")}" /></div>` : ""}

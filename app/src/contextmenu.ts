@@ -1,9 +1,13 @@
 // 自定义右键菜单：原生菜单被屏蔽后的替代品（编辑四件套 + 各页面扩展项）。
 // Shift+右键 不拦截，保留原生菜单用于调试。
 import { t } from "./i18n";
+import { iconEl, type IconName } from "./icons";
+import { viewH, viewW } from "./viewport";
 
 export interface CtxItem {
   label?: string;
+  /** 左侧图标；同一菜单里没有图标的项也留出图标位，文字左缘对齐 */
+  icon?: IconName;
   /** 分隔线 */
   sep?: boolean;
   enabled?: boolean;
@@ -32,7 +36,9 @@ function onDocPointer(e: PointerEvent) {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === "Escape") close();
+  if (e.key !== "Escape") return;
+  close();
+  e.stopPropagation(); // 一次 Esc 只收菜单
 }
 
 export function openContextMenu(items: CtxItem[], x: number, y: number): void {
@@ -41,6 +47,7 @@ export function openContextMenu(items: CtxItem[], x: number, y: number): void {
   if (!usable.length) return;
   el = document.createElement("div");
   el.className = "ctx-menu";
+  const withIcons = usable.some((it) => it.icon);
   for (const it of usable) {
     if (it.sep) {
       const s = document.createElement("div");
@@ -50,7 +57,15 @@ export function openContextMenu(items: CtxItem[], x: number, y: number): void {
     }
     const b = document.createElement("div");
     b.className = "ctx-item" + (it.enabled === false ? " disabled" : "");
-    b.textContent = it.label!;
+    if (withIcons) {
+      const slot = document.createElement("span");
+      slot.className = "ctx-icon";
+      if (it.icon) slot.append(iconEl(it.icon));
+      b.append(slot);
+    }
+    const text = document.createElement("span");
+    text.textContent = it.label!;
+    b.append(text);
     if (it.hint) b.title = it.hint;
     const act = it.action;
     b.addEventListener("click", () => {
@@ -62,15 +77,16 @@ export function openContextMenu(items: CtxItem[], x: number, y: number): void {
   document.body.appendChild(el);
   // 视口内收拢（先渲染再量尺寸）
   const r = el.getBoundingClientRect();
-  el.style.left = `${Math.max(2, Math.min(x, innerWidth - r.width - 4))}px`;
-  el.style.top = `${Math.max(2, Math.min(y, innerHeight - r.height - 4))}px`;
+  const k = r.width / el.offsetWidth || 1; // 界面缩放（CSS zoom）下 rect 与鼠标坐标是放大后的尺寸
+  el.style.left = `${Math.max(2, Math.min(x, viewW() - r.width - 4)) / k}px`;
+  el.style.top = `${Math.max(2, Math.min(y, viewH() - r.height - 4)) / k}px`;
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", close);
   // 异步挂关闭监听：避免触发本菜单的 pointer 事件立即把它关掉
   window.setTimeout(() => {
     if (!el) return;
     window.addEventListener("pointerdown", onDocPointer, true);
-    window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
   });
 }
 
@@ -99,7 +115,7 @@ function selText(ed: Editable | null): string {
   return window.getSelection()?.toString() ?? "";
 }
 
-async function writeClipboard(text: string): Promise<boolean> {
+export async function writeClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
@@ -108,56 +124,63 @@ async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** 常用编辑项：剪切/复制/粘贴/全选（按当前焦点与选区计算可用性） */
-export function commonEditItems(): CtxItem[] {
+/** 用 text 替换选区。数字框不提供选区位置，setRangeText 会抛错，交给浏览器的编辑命令处理 */
+function replaceSelection(target: Editable, text: string) {
+  if (target.selectionStart === null) {
+    target.focus();
+    document.execCommand(text ? "insertText" : "delete", false, text);
+  } else {
+    target.setRangeText(text, target.selectionStart, target.selectionEnd ?? target.selectionStart, "end");
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  target.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/** 常用编辑项：剪切/复制/粘贴/全选（按当前焦点与选区计算可用性）；剪贴板不可用时经 onFail 说明 */
+export function commonEditItems(onFail: (msg: string) => void): CtxItem[] {
   const ed = focusEditable(document.activeElement);
   const edNow = editableActive();
   const hasSel = selText(edNow ?? ed).length > 0;
   const items: CtxItem[] = [];
   const isEditable = !!(edNow ?? ed);
+  const readOnly = (edNow ?? ed)?.readOnly ?? false;
   if (isEditable) {
     const target = (edNow ?? ed)!;
-    const readOnly = "readOnly" in target && target.readOnly;
     items.push({
+      icon: "cut",
       label: t("ctx.cut"),
       enabled: hasSel && !readOnly,
       action: () => {
-        const s = target.selectionStart ?? 0;
-        const e = target.selectionEnd ?? 0;
-        void writeClipboard(target.value.slice(s, e));
-        target.setRangeText("", s, e, "end");
-        target.dispatchEvent(new Event("input", { bubbles: true }));
-        target.dispatchEvent(new Event("change", { bubbles: true }));
+        // 写进剪贴板之后才删，写不进去就什么都不动
+        void writeClipboard(selText(target)).then((ok) => (ok ? replaceSelection(target, "") : onFail(t("ctx.copy.fail"))));
       },
     });
   }
   items.push({
+    icon: "copy",
     label: t("ctx.copy"),
     enabled: hasSel,
     action: () => {
       const text = selText(edNow ?? ed);
-      if (text) void writeClipboard(text);
+      if (text) void writeClipboard(text).then((ok) => ok || onFail(t("ctx.copy.fail")));
     },
   });
   if (isEditable) {
     const target = (edNow ?? ed)!;
     items.push({
+      icon: "paste",
       label: t("ctx.paste"),
+      enabled: !readOnly,
       hint: t("ctx.paste.hint"),
       action: () => {
         navigator.clipboard
           .readText()
-          .then((t) => {
-            const s = target.selectionStart ?? target.value.length;
-            const e = target.selectionEnd ?? target.value.length;
-            target.setRangeText(t, s, e, "end");
-            target.dispatchEvent(new Event("input", { bubbles: true }));
-            target.dispatchEvent(new Event("change", { bubbles: true }));
-          })
-          .catch(() => {});
+          .then((text) => replaceSelection(target, text))
+          .catch(() => onFail(t("ctx.paste.fail")));
       },
     });
     items.push({
+      icon: "select-all",
       label: t("ctx.selectAll"),
       action: () => {
         target.focus();

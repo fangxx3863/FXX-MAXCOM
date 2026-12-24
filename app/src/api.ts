@@ -3,10 +3,12 @@
 // 多会话：每个标签页持有独立 SessionApi（命令携带 session 参数）；
 // 事件全局订阅一次，负载带 session 标签，由 main.ts 路由到对应标签页。
 import { invoke } from "@tauri-apps/api/core";
+import { createCallQueue, type CallQueue } from "./callqueue";
 import { listen } from "@tauri-apps/api/event";
+import type { ResolvedLogFmt } from "./capture";
 import type {
   ChipFamilyInfo, ConnConfig, ConnState, DataFormat, EntriesBatch, FlashConfig, FlashProgressDto,
-  HidDeviceInfo, McpStatus, ModemProtocol, PlotSnapshotDto, PortInfo, ProbeInfo, SendPayload,
+  HidDeviceInfo, McpStatus, ModemProtocol, PlotCsvQuery, PlotSnapshotDto, PlotViewDto, PlotViewQuery, PortInfo, ProbeInfo, SendPayload,
   StatsSnapshot, UsbDeviceInfo,
 } from "./types";
 import { getMock, mockOnRaw, mockOnEntries, mockOnState, DEMO_USB_DEVICES, DEMO_HID_DEVICES } from "./mock";
@@ -15,6 +17,7 @@ import { t } from "./i18n";
 export const EV_RAW = "conn://raw";
 export const EV_ENTRIES = "conn://entries";
 export const EV_STATE = "conn://state";
+export const EV_OPTIONS = "conn://options";
 export const EV_FLASH = "flash://progress";
 
 /** 是否运行在 Tauri WebView 内（v2 注入 __TAURI_INTERNALS__） */
@@ -31,6 +34,13 @@ export interface LogOptionsDto {
   timestamp_mode: string;
   encoding: string;
   split_mode: string;
+}
+
+/** 有对应控件、而 MCP 也能改的那些选项 */
+export interface SessionOptionsDto {
+  auto_reconnect: boolean;
+  capturing: boolean;
+  log: LogOptionsDto;
 }
 
 /** 单会话 API：每个标签页一个实例，全部命令自动携带 session 参数 */
@@ -55,6 +65,13 @@ export interface SessionApi {
   setPlotFormat(fmt: DataFormat): Promise<void>;
   setPlotBuffer(capacity: number): Promise<void>;
   plotSnapshot(maxPoints: number): Promise<PlotSnapshotDto>;
+  plotView(q: PlotViewQuery): Promise<PlotViewDto>;
+  /** 冻结 / 解冻：冻结时引擎留一份快照，后台继续采集 */
+  plotHold(on: boolean): Promise<void>;
+  plotClear(): Promise<void>;
+  plotSkipByte(): Promise<void>;
+  /** 全分辨率导出，返回行数；演示模式 path 为 null，返回 CSV 文本 */
+  plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
   setDtr(on: boolean): Promise<void>;
   setRts(on: boolean): Promise<void>;
   setAutoReconnect(on: boolean): Promise<void>;
@@ -62,21 +79,40 @@ export interface SessionApi {
   saveCapture(path: string): Promise<number>;
   cancelCapture(): Promise<void>;
   captureState(): Promise<[boolean, number, number]>;
+  /** 开始捕获日志；hex = 记原始字节的十六进制，与收发区的显示一致 */
+  startLogCapture(fmt: ResolvedLogFmt, hex: boolean): Promise<void>;
+  setLogCaptureHex(hex: boolean): Promise<void>;
+  /** 写到 path 并结束捕获，返回字节数；失败时捕获照旧进行 */
+  saveLogCapture(path: string): Promise<number>;
+  cancelLogCapture(): Promise<void>;
+  /** [捕获中?, 已捕获行数, 临时文件写不进去而丢失的字节] */
+  logCaptureState(): Promise<[boolean, number, number]>;
   /** 在**当前会话连接**上做 X/Y/ZMODEM 文件传输（烧录页 BL 交互，复用顶栏连接） */
   modemTransfer(protocol: ModemProtocol, path: string): Promise<void>;
   /** 强制停止当前会话的 modem 传输（对端无响应时不用干等超时） */
   cancelModemTransfer(): Promise<void>;
 }
 
+/** 每个会话一条写通道队列，供 closeSession 关闭 */
+const writeQueues = new Map<string, CallQueue>();
+
 function realApi(session: string): SessionApi {
+  const writes = createCallQueue(() => "未连接"); // 走写通道的调用必须保序；措辞与后端一致
+  writeQueues.set(session, writes);
   return {
     listPorts: () => invoke<PortInfo[]>("list_ports"),
-    connect: (config) => invoke<void>("connect", { session, config }),
-    disconnect: () => invoke<void>("disconnect", { session }),
+    connect: (config) => {
+      writes.reset();
+      return invoke<void>("connect", { session, config });
+    },
+    disconnect: () => {
+      writes.reset();
+      return invoke<void>("disconnect", { session });
+    },
     cancelConnect: () => invoke<boolean>("cancel_connect", { session }),
     connState: () => invoke<ConnState>("conn_state", { session }),
-    send: (payload) => invoke<number>("send", { session, payload }),
-    resizePty: (cols, rows) => invoke<void>("resize_pty", { session, cols, rows }),
+    send: (payload) => writes.run(() => invoke<number>("send", { session, payload })),
+    resizePty: (cols, rows) => writes.run(() => invoke<void>("resize_pty", { session, cols, rows })),
     setLogOptions: (o) => invoke<void>("set_log_options", { session, o }),
     setFilters: (rules) => invoke<void>("set_filters", { session, rules }),
     setColorRules: (master, ansi_yield, rules) =>
@@ -86,13 +122,23 @@ function realApi(session: string): SessionApi {
     setPlotFormat: (fmt) => invoke<void>("set_plot_format", { session, fmt }),
     setPlotBuffer: (capacity) => invoke<void>("set_plot_buffer", { session, capacity }),
     plotSnapshot: (maxPoints) => invoke<PlotSnapshotDto>("plot_snapshot", { session, maxPoints }),
-    setDtr: (on) => invoke<void>("set_dtr", { session, on }),
-    setRts: (on) => invoke<void>("set_rts", { session, on }),
+    plotView: (query) => invoke<PlotViewDto>("plot_view", { session, query }),
+    plotHold: (on) => invoke<void>("plot_hold", { session, on }),
+    plotClear: () => invoke<void>("plot_clear", { session }),
+    plotSkipByte: () => invoke<void>("plot_skip_byte", { session }),
+    plotExportCsv: async (path, query) => (path ? invoke<number>("plot_export_csv", { session, path, query }) : 0),
+    setDtr: (on) => writes.run(() => invoke<void>("set_dtr", { session, on })),
+    setRts: (on) => writes.run(() => invoke<void>("set_rts", { session, on })),
     setAutoReconnect: (on) => invoke<void>("set_auto_reconnect", { session, on }),
     startCapture: () => invoke<void>("start_capture", { session }),
     saveCapture: (path) => invoke<number>("save_capture", { session, path }),
     cancelCapture: () => invoke<void>("cancel_capture", { session }),
     captureState: () => invoke<[boolean, number, number]>("capture_state", { session }),
+    startLogCapture: (fmt, hex) => invoke<void>("start_log_capture", { session, fmt, hex }),
+    setLogCaptureHex: (hex) => invoke<void>("set_log_capture_hex", { session, hex }),
+    saveLogCapture: (path) => invoke<number>("save_log_capture", { session, path }),
+    cancelLogCapture: () => invoke<void>("cancel_log_capture", { session }),
+    logCaptureState: () => invoke<[boolean, number, number]>("log_capture_state", { session }),
     modemTransfer: (protocol, path) => invoke<void>("modem_transfer", { session, protocol, path }),
     cancelModemTransfer: () => invoke<void>("cancel_modem_transfer", { session }),
   };
@@ -106,7 +152,16 @@ export function makeApi(session: string): SessionApi {
 /** 标签页关闭时销毁后端会话（断开连接、回收线程）；演示模式为 no-op */
 export function closeSession(session: string): void {
   if (!IS_TAURI) return;
+  // 先关队列：排队中的调用不该在会话销毁之后才发出
+  writeQueues.get(session)?.close();
+  writeQueues.delete(session);
   void invoke("close_session", { session }).catch(() => {});
+}
+
+/** 是否正在传输文件；省略 `session` = 整个程序，烧录也算。查不到时当作没有 */
+export function transferRunning(session?: string): Promise<boolean> {
+  if (!IS_TAURI) return Promise.resolve(false);
+  return invoke<boolean>("transfer_running", { session }).then((on) => on === true, () => false);
 }
 
 /**
@@ -263,38 +318,67 @@ export async function mcpSetPort(port: number): Promise<McpStatus | null> {
 export interface RawEvt {
   session: string;
   bytes: Uint8Array;
+  /** 数据太快、界面来不及处理时，引擎在这批之前跳过的字节数（只影响显示） */
+  skipped?: number;
 }
 export interface EntriesEvt {
   session: string;
   batch: EntriesBatch;
+  /** 同上，跳过的行数 */
+  skipped?: number;
 }
 export interface StateEvt {
   session: string;
   state: ConnState;
 }
 
-export function onRaw(fn: (e: RawEvt) => void): void {
+/**
+ * 订阅一类收到的数据（only = 只要这个会话的）。处理完一批才确认，引擎据此决定发多快：
+ * 未确认时新数据在引擎里合并，再多就跳过并给出数量，事件不会越堆越多。
+ */
+async function subscribe<T>(event: string, kind: "raw" | "entries", only: string | undefined, handle: (p: T) => unknown): Promise<void> {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const target = { kind: "WebviewWindow" as const, label: getCurrentWebviewWindow().label };
+  await listen<T>(
+    event,
+    async (e) => {
+      const start = performance.now();
+      try {
+        await handle(e.payload);
+      } finally {
+        // 处理一批很费时就歇一歇再要下一批，把时间留给界面操作
+        const cost = performance.now() - start;
+        const ack = () => void invoke("ack_events", { kind }).catch(() => {});
+        if (cost > 8) setTimeout(ack, Math.min(cost * 2, 200));
+        else ack();
+      }
+    },
+    { target },
+  );
+  await invoke("attach_events", { kind, session: only ?? null });
+}
+
+/** fn 返回 Promise 时，等它完成才算处理完 */
+export function onRaw(fn: (e: RawEvt) => void | Promise<void>, only?: string): void {
   if (!IS_TAURI) {
     mockOnRaw(fn);
     return;
   }
-  void listen<{ session: string; b64: string }>(EV_RAW, (e) =>
-    fn({ session: e.payload.session, bytes: b64ToBytes(e.payload.b64) }),
+  void subscribe<{ session: string; skipped?: number; b64: string }>(EV_RAW, "raw", only, ({ session, skipped, b64 }) =>
+    fn({ session, skipped, bytes: b64ToBytes(b64) }),
   );
 }
 
-export function onEntries(fn: (e: EntriesEvt) => void): void {
+export function onEntries(fn: (e: EntriesEvt) => void, only?: string): void {
   if (!IS_TAURI) {
     mockOnEntries(fn);
     return;
   }
-  void listen<{ session: string; epoch_anchor_ms: number; items: EntriesBatch["items"] }>(
+  void subscribe<EntriesBatch & { session: string; skipped?: number }>(
     EV_ENTRIES,
-    (e) =>
-      fn({
-        session: e.payload.session,
-        batch: { epoch_anchor_ms: e.payload.epoch_anchor_ms, items: e.payload.items },
-      }),
+    "entries",
+    only,
+    ({ session, skipped, epoch_anchor_ms, items }) => fn({ session, skipped, batch: { epoch_anchor_ms, items } }),
   );
 }
 
@@ -306,14 +390,21 @@ export function onState(fn: (e: StateEvt) => void): void {
   void listen<StateEvt>(EV_STATE, (e) => fn(e.payload));
 }
 
+/** 选项被 MCP 改了（界面自己改的不会有这个事件） */
+export function onOptions(fn: (e: { session: string; options: SessionOptionsDto }) => void): void {
+  if (!IS_TAURI) return;
+  void listen<{ session: string; options: SessionOptionsDto }>(EV_OPTIONS, (e) => fn(e.payload));
+}
+
 export interface FlashProgressEvt {
   progress: FlashProgressDto;
 }
 
-/** 烧录进度事件（全局，负载无 session 标签；各 FlashPage 监听，仅当前烧录中的页面响应） */
-export function onFlashProgress(fn: (e: FlashProgressEvt) => void): void {
-  if (!IS_TAURI) return; // 演示模式 mock 直接返回成功，无进度流
-  void listen<FlashProgressEvt>(EV_FLASH, (e) => fn(e.payload));
+/** 烧录进度事件（全局，负载无 session 标签；各 FlashPage 监听，仅当前烧录中的页面响应）。返回退订函数 */
+export function onFlashProgress(fn: (e: FlashProgressEvt) => void): () => void {
+  if (!IS_TAURI) return () => {}; // 演示模式 mock 直接返回成功，无进度流
+  const off = listen<FlashProgressEvt>(EV_FLASH, (e) => fn(e.payload));
+  return () => void off.then((f) => f());
 }
 
 function b64ToBytes(b64: string): Uint8Array {
@@ -323,18 +414,44 @@ function b64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-/** 置顶弹出接收窗口（win11 任务管理器双击弹出风格）：独立置顶小窗实时显示该会话接收区 */
-export async function openPopupWindow(session: string, type: "terminal" | "logview"): Promise<void> {
+/** 逐条判断规则的正则能否被引擎编译（演示模式用 JS 正则近似） */
+export async function checkPatterns(patterns: string[]): Promise<boolean[]> {
+  if (IS_TAURI) return invoke<boolean[]>("check_patterns", { patterns });
+  return patterns.map((p) => {
+    try {
+      new RegExp(p);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+const popupPrefix = (session: string, type: "terminal" | "logview") => `popup-${session}-${type}-`;
+
+/** 置顶弹出接收窗口（win11 任务管理器双击弹出风格）：独立置顶小窗实时显示该会话接收区。建不出窗口时抛错 */
+export async function openPopupWindow(session: string, type: "terminal" | "logview", onClosed: () => void): Promise<void> {
   if (!IS_TAURI) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-  const label = `popup-${session}-${type}-${Date.now().toString(36)}`;
-  await new WebviewWindow(label, {
+  const win = new WebviewWindow(popupPrefix(session, type) + Date.now().toString(36), {
     url: `popup.html?session=${session}&type=${type}`,
-    title: type === "terminal" ? "MAXCOM 终端 · 置顶" : "MAXCOM 收发 · 置顶",
+    title: t(type === "terminal" ? "popup.title.terminal" : "popup.title.logview"),
     width: 520,
     height: 360,
     alwaysOnTop: true,
     resizable: true,
     decorations: true,
   });
+  void win.once("tauri://destroyed", onClosed);
+  await new Promise<void>((ok, fail) => {
+    void win.once("tauri://created", () => ok());
+    void win.once("tauri://error", (e) => fail(e.payload));
+  });
+}
+
+/** 该会话是否还有弹出的终端小窗开着 */
+export async function terminalPopupOpen(session: string): Promise<boolean> {
+  if (!IS_TAURI) return false;
+  const { getAllWebviewWindows } = await import("@tauri-apps/api/webviewWindow");
+  return (await getAllWebviewWindows()).some((w) => w.label.startsWith(popupPrefix(session, "terminal")));
 }
