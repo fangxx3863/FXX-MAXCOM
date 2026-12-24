@@ -449,6 +449,21 @@ check("从不换行、一直续接的行到 16K 字符另起一行，内容不�
 // ── 10. 数据洪峰：渲染限流，注定一闪而过的行不建 DOM，缓下来后一切照旧 ──
 r = await run(async () => {
   kit.fresh();
+  kit.page.setRowsPerPage(200);
+  kit.feed(100);
+  const pending = kit.page.renderPending;
+  kit.feed(100);
+  const through = kit.texts().at(-1);
+  kit.page.clear();
+  kit.feed(1);
+  const first = kit.texts().at(-1);
+  await kit.frames();
+  return { pending, through, first, rows: kit.lines().length };
+});
+check("恰好半页时合并下一批，清空后首行立即显示且旧行不回流",
+  r.pending && r.through === "line 99" && r.first === "line 200" && r.rows === 1, r);
+r = await run(async () => {
+  kit.fresh();
   let built = 0, max = 0;
   const seen = [];
   const mo = new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => (built += n.classList?.contains("log-line") ? 1 : 0))));

@@ -89,6 +89,17 @@ pub fn open(
         net::cancellable(cancel, left, "SSH 连接超时", async move {
             let config = Arc::new(client::Config::default());
             let stream = net::dial(&addrs).await?;
+            // russh 在同一事件循环中读包和冲刷成批的写入。Windows 上默认 TCP
+            // 接收缓冲可能只有 64 KiB，双向大流量时两端会同时堵在写入，读不到
+            // 对方的窗口更新。留出一个通道接收窗口和封包余量，不下调更大的缓冲。
+            #[cfg(windows)]
+            {
+                let socket = socket2::SockRef::from(&stream);
+                let capacity = 2 * config.window_size as usize;
+                if socket.recv_buffer_size().is_ok_and(|n| n < capacity) {
+                    let _ = socket.set_recv_buffer_size(capacity);
+                }
+            }
             let mut session = client::connect_stream(config, stream, Handler)
                 .await
                 .map_err(|e| io::Error::other(format!("SSH 握手失败: {e}")))?;

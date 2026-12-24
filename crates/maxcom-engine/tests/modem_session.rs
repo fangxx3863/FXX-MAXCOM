@@ -141,7 +141,17 @@ fn late_prompt_and_slow_acks() {
     mgr.disconnect();
 }
 
-/// 传完后设备重启，端口消失一阵再回来：会话要自动连回去
+/// 在最后一次 ACK 前关闭监听，确保恢复原会话时端口已消失。
+/// Windows 的一次 connect 可能跨过数秒的端口空窗，不能用固定延时模拟首次恢复失败。
+fn rebooting_device(l: TcpListener) -> std::thread::JoinHandle<Got> {
+    std::thread::spawn(move || {
+        let mut link = accept_transfer(&l);
+        drop(l);
+        receive(&mut link, Duration::ZERO, Duration::ZERO)
+    })
+}
+
+/// 传完后设备重启，端口消失一阵再回来：会话要按自动重连开关决定是否连回去
 #[test]
 fn session_returns_after_device_reboot() {
     for auto in [true, false] {
@@ -152,23 +162,31 @@ fn session_returns_after_device_reboot() {
         mgr.set_auto_reconnect(auto);
         mgr.set_reconnect_delay_ms(50);
         let conn = cfg(&l);
-        let dev = std::thread::spawn(move || {
-            let got = receive(&mut accept_transfer(&l), Duration::ZERO, Duration::ZERO);
-            drop(l);
-            std::thread::sleep(SEC);
-            (got, TcpListener::bind(addr).unwrap())
-        });
+        let dev = rebooting_device(l);
         mgr.connect(conn).unwrap();
         let t = Instant::now();
         assert_eq!(mgr.modem_transfer(Xmodem, file.path(), |_| {}), Ok(()));
         assert!(t.elapsed() < 5 * SEC, "不应陪着等设备回来");
-        let (_, l) = dev.join().unwrap();
+        assert!(matches!(dev.join().unwrap(), Got::File(_)));
+        let expected = if auto {
+            ConnPhase::Reconnecting
+        } else {
+            ConnPhase::Failed
+        };
+        assert!(
+            wait_until(|| mgr.conn_state().phase == expected, 6 * SEC),
+            "首次恢复没有进入 {expected:?}，当前状态 {:?}",
+            mgr.conn_state()
+        );
+        let l = TcpListener::bind(addr).unwrap();
         l.set_nonblocking(true).unwrap();
         let back = wait_until(
             || mgr.conn_state().phase == ConnPhase::Connected,
             if auto { 5 * SEC } else { SEC },
         );
-        assert_eq!(back, auto, "{:?}", rec.0.lock().unwrap());
+        // 断言失败时也不能带着记录锁展开栈，否则断开回调会因锁中毒再次 panic。
+        let phases = rec.0.lock().unwrap().clone();
+        assert_eq!(back, auto, "{phases:?}");
         assert_eq!(l.accept().is_ok(), auto);
         mgr.disconnect();
         assert_eq!(mgr.conn_state().phase, ConnPhase::Disconnected);
@@ -183,16 +201,19 @@ fn disconnect_ends_the_reconnect_loop() {
     let addr = l.local_addr().unwrap();
     let (_rec, mgr) = session();
     mgr.set_auto_reconnect(true);
-    mgr.set_reconnect_delay_ms(20);
+    mgr.set_reconnect_delay_ms(250);
     let conn = cfg(&l);
-    let dev = std::thread::spawn(move || {
-        receive(&mut accept_transfer(&l), Duration::ZERO, Duration::ZERO);
-    });
+    let dev = rebooting_device(l);
     mgr.connect(conn).unwrap();
     mgr.modem_transfer(Xmodem, file.path(), |_| {}).unwrap();
-    dev.join().unwrap();
-    assert_ne!(mgr.conn_state().phase, ConnPhase::Connected);
+    assert!(matches!(dev.join().unwrap(), Got::File(_)));
+    // 首次恢复已失败、自动重连正在退避时断开，避开原连接仍在握手的窗口。
+    assert!(wait_until(
+        || mgr.conn_state().phase == ConnPhase::Reconnecting,
+        6 * SEC
+    ));
     mgr.disconnect();
+    assert_eq!(mgr.conn_state().phase, ConnPhase::Disconnected);
     let l = TcpListener::bind(addr).unwrap();
     l.set_nonblocking(true).unwrap();
     std::thread::sleep(SEC / 2);

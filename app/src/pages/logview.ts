@@ -191,7 +191,7 @@ export class LogViewPage {
   /** 限流：到这个时刻(performance.now)之前的数据攒到一次渲染 */
   private restUntil = 0;
   private renderTimer: number | null = null;
-  /** 数据来得很猛（上次渲染积了半页以上）：视口外不预渲染 */
+  /** 积满半页就合并后续批次，跟随时只挂载视口内的页 */
   private flooded = false;
 
   // ── 容器尺寸（侧栏开合 / 窗口缩放 / 浮窗拉伸 / 切标签页）──
@@ -817,7 +817,8 @@ export class LogViewPage {
     const start = performance.now();
     this.fitPages();
     const calmed = this.flooded;
-    this.flooded = !!this.ro && this.rows.length - this.synced > this.rowsPerPage / 2;
+    // 恰好半页的连续批次也会挤满主线程，不能只靠单批渲染耗时触发限流。
+    this.flooded = !!this.ro && this.rows.length - this.synced >= this.rowsPerPage / 2;
     this.catchUp();
     if (calmed && !this.flooded) this.alignWindow(this.autoscroll.checked); // 缓下来了：补回视口外的预渲染
     const end = performance.now();
@@ -1448,6 +1449,8 @@ export class LogViewPage {
 
   clear() {
     this.stopRenderTimer();
+    this.flooded = false;
+    this.restUntil = 0;
     this.view.replaceChildren();
     this.cutNote = null;
     this.cut = 0;
