@@ -46,9 +46,11 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(cfg: ConnConfig) -> Self {
+    fn new(cfg: ConnConfig, options: LogOptions) -> Self {
         let ev = Arc::new(Stall::default());
         let mgr = SessionManager::new(ev.clone());
+        // 建连时同步播种。连接后再设，首包与设置会走两条独立的队列。
+        mgr.set_log_options(options);
         mgr.start_capture().unwrap();
         mgr.start_log_capture(LogFmt::None, false).unwrap();
         mgr.connect(cfg).unwrap();
@@ -129,12 +131,15 @@ fn a_pause_goes_unnoticed(rig: Rig, put: impl Fn(&[u8])) {
 }
 
 /// UDP 对端：套接字，以及连上本机的会话
-fn udp() -> (Rig, impl Fn(&[u8])) {
+fn udp(options: LogOptions) -> (Rig, impl Fn(&[u8])) {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let rig = Rig::new(ConnConfig::UdpClient {
-        host: "127.0.0.1".into(),
-        port: sock.local_addr().unwrap().port(),
-    });
+    let rig = Rig::new(
+        ConnConfig::UdpClient {
+            host: "127.0.0.1".into(),
+            port: sock.local_addr().unwrap().port(),
+        },
+        options,
+    );
     let hello = SendPayload {
         text: Some("hi".into()),
         hex: None,
@@ -150,7 +155,7 @@ fn udp() -> (Rig, impl Fn(&[u8])) {
 
 #[test]
 fn udp_survives_a_stalled_log() {
-    let (rig, put) = udp();
+    let (rig, put) = udp(LogOptions::default());
     a_pause_goes_unnoticed(rig, put);
 }
 
@@ -163,7 +168,7 @@ fn serial_survives_a_stalled_log() {
     dev.set_timeout(10 * SEC).unwrap();
     let cfg =
         serde_json::json!({ "type": "serial", "port": slave.name().unwrap(), "baud": 921600 });
-    let rig = Rig::new(serde_json::from_value(cfg).unwrap());
+    let rig = Rig::new(serde_json::from_value(cfg).unwrap(), LogOptions::default());
     let dev = std::cell::RefCell::new(dev);
     a_pause_goes_unnoticed(rig, |piece| dev.borrow_mut().write_all(piece).unwrap());
 }
@@ -171,15 +176,13 @@ fn serial_survives_a_stalled_log() {
 /// 停住期间到的包：各自成块，时间戳是到达的时刻，与 MCP 的收发记录一致
 #[test]
 fn packets_during_a_stall_keep_their_time_and_boundaries() {
-    let (rig, put) = udp();
-    rig.mgr.set_log_options(LogOptions {
+    let (rig, put) = udp(LogOptions {
         split_mode: "time".into(),
         idle_timeout_ms: 100,
         ..Default::default()
     });
     let start = Instant::now();
     let mut sent = vec![];
-    // 设置与数据走两条队列，先等设置生效
     for i in 0..10 {
         std::thread::sleep((SEC * 3 / 10 * (i + 1)).saturating_sub(start.elapsed()));
         sent.push(start.elapsed().as_millis() as i64);
@@ -228,7 +231,7 @@ fn check_gaps(data: &[u8], log: &[u8], width: usize) -> usize {
 /// 停得太久、超出积压上限时断开：捕获与计数仍完整，日志注明其余的没有处理
 #[test]
 fn what_the_log_could_not_take_is_counted() {
-    let (rig, put) = udp();
+    let (rig, put) = udp(LogOptions::default());
     let data = lines(80_000_000, 4000);
     rig.send(&data, 4000, 1e9, 200_000, put);
     assert_eq!(rig.received(), data.len());
@@ -244,7 +247,7 @@ fn what_the_log_could_not_take_is_counted() {
 #[test]
 #[ignore = "调试版太慢"]
 fn the_log_resumes_after_the_gap() {
-    let (rig, put) = udp();
+    let (rig, put) = udp(LogOptions::default());
     let data = lines(200_000_000, 100);
     let (first, rest) = data.split_at(100_000_000);
     rig.send(first, 4000, 1e9, 200_000, &put);

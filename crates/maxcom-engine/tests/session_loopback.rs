@@ -40,7 +40,7 @@ fn spawn_echo_server() -> u16 {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut s = stream;
-            let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+            // 用客户端关闭连接作为结束信号。等日志回调或切换过滤规则时也要保持连接。
             loop {
                 let mut buf = [0u8; 1024];
                 match s.read(&mut buf) {
