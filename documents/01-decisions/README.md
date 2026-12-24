@@ -28,3 +28,6 @@ MAXCOM 的关键架构决策。状态 accepted 的不得在实现期翻案，如
 | 0022 | **收发区方向标记**：方向随字节走（总线载荷带标签），显示偏好留在前端 | ADR-0015 / ADR-0021 / SPEC logview |
 | 0023 | **收发区高度缓存随容器宽度失效**：尺寸变化是一等事件（侧栏开合/缩放后不得留空白） | ADR-0022 / SPEC logview |
 | 0024 | **粘底（自动滚动）的两条失效路径**：视图不可见（`display:none`）与单行续接 | ADR-0023 / SPEC logview |
+| 0025 | **绘图数据语义**：逐点 / 分包两种模式、日志解析语法、绝对序号视口（FFT 由设备端计算） | ADR-0015 / SPEC plot |
+| 0026 | **Telnet 自实现协议状态机** + 网络传输超时 / 断开语义（移除 `telnet` crate） | ADR-0018 / ADR-0020 / SPEC transport |
+| 0027 | **X/Y/ZMODEM 自实现发送端**：对端确认过整个文件才算成功；传输与会话的配合（移除 `xmodem` / `ymodem` / `zmodem2`） | ADR-0018 / ADR-0020 / SPEC transport |

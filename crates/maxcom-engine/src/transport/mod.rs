@@ -2,14 +2,24 @@
 //!
 //! 单连接 + 多实例（ADR-0016）：每个 Session 持有一个传输。
 //! 串口走 `serialport` crate（feature `serial`，Windows 目标默认启用）；
-//! TCP/UDP 用 std，全平台可测。
+//! TCP/UDP/Telnet 共用 `net` 底座，全平台可测。
 
 #[cfg(feature = "rtt")]
 pub mod flashing;
 #[cfg(feature = "usb")]
 pub mod hid;
+mod net;
+mod pace;
+pub(crate) mod port_ident;
+#[cfg(any(feature = "rtt", test))]
+mod probe_lease;
 #[cfg(feature = "rtt")]
 pub mod rtt;
+// 与 probe-rs 无关的部分单独成模块：没有探针、不开 rtt feature 也能测到
+#[cfg(any(feature = "rtt", test))]
+mod rtt_link;
+#[cfg(any(feature = "rtt", test))]
+mod rtt_scan;
 #[cfg(feature = "serial")]
 pub mod serial;
 pub mod ssh;
@@ -21,6 +31,8 @@ pub mod winusb;
 
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// 连接配置 DTO（对齐 transport.schema.json；serde tag = "type"）
 ///
@@ -65,13 +77,19 @@ pub enum ConnConfig {
     Telnet {
         host: String,
         port: u16,
+        /// 终端初始尺寸（经 NAWS 上报；省略时用会话最近一次已知尺寸，再不行 80x24）
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
     },
     /// probe-rs RTT（仅 `rtt` feature 编译时可用传输；枚举始终存在以便序列化）
     Rtt {
         /// 探针选择器（"VID:PID" 或 "VID:PID:serial"，空 = 第一个探针）
         #[serde(default)]
         probe_selector: String,
-        /// 目标芯片名，如 "nrf52840"、"rp2040"、"stm32f103ct6"；空或 "auto" → probe-rs 自动识别
+        /// 目标芯片名，如 "nrf52840"、"rp2040"、"STM32F103C8"；空或 "auto" → 自动识别
+        /// （STM32 等多数芯片不支持自动识别，须写明型号）
         chip: String,
         /// up 通道（目标→主机，打印输出）
         #[serde(default = "default_channel")]
@@ -96,6 +114,9 @@ pub enum ConnConfig {
         /// IN 端点地址（如 0x81）；0 = 自动（优先 bulk、回退 interrupt）
         #[serde(default)]
         in_ep: u8,
+        /// 序列号（同 VID:PID 多设备时用于精确匹配；空 = 取第一个匹配设备）
+        #[serde(default)]
+        serial: Option<String>,
     },
     /// HID 传输（hidapi；仅 `usb` feature 编译时可用）
     Hid {
@@ -107,9 +128,17 @@ pub enum ConnConfig {
         /// 写时前置的 Report ID（单报告设备为 0）
         #[serde(default)]
         report_id: u8,
-        /// 读时是否剥掉首字节 Report ID（单报告设备首字节恒为 0x00）
+        /// 读时是否剥掉首字节 Report ID。设备没有编号报告时数据里本就没有这个字节，此项不起作用
         #[serde(default = "default_strip_report_id")]
         strip_report_id: bool,
+        /// 接口号（复合设备用，见枚举结果的 `interface_number`；省略 = 第一个匹配的）
+        #[serde(default)]
+        interface: Option<i32>,
+        /// usage page / usage（同一接口上有多个集合时用；省略 = 不限）
+        #[serde(default)]
+        usage_page: Option<u16>,
+        #[serde(default)]
+        usage: Option<u16>,
     },
 }
 
@@ -186,6 +215,9 @@ pub struct PortInfo {
     /// USB 厂商名（仅 usb 端口）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manufacturer: Option<String>,
+    /// USB 接口号（一个设备带多个串口时用来区分）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<u8>,
 }
 
 /// 枚举到的 USB 接口信息（winusb 设备下拉：选设备后选接口）
@@ -238,19 +270,33 @@ pub use flashing::FlashConfig;
 pub use rtt::{ChipFamilyInfo, ProbeInfo};
 
 /// 串口文件传输（X/Y/ZMODEM）：仅在 serial feature 下编译（依赖 serialport + 协议 crate）。
-#[cfg(feature = "serial")]
 pub mod modem;
-#[cfg(feature = "serial")]
-pub use modem::{run_modem_flash, ModemFlashConfig, ModemProgress};
+pub use modem::ModemProgress;
 
 /// 读取端：阻塞读，Ok(0) 表示本次超时无数据（作为空闲判定节拍）。
 pub trait TransportRead: Send {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+
+    /// 链路仍在，但有件事该让用户知道（如「目标停在断点上」「正在烧录，RTT 已暂停」）。
+    /// 会话在每次读之后查询，变化时随状态广播；`None` = 一切正常。
+    fn notice(&self) -> Option<&str> {
+        None
+    }
+
+    /// 自上次查询以来，数据是否从头开始过（目标复位）：此前没收完的半行 / 半帧应作废
+    fn take_restarted(&mut self) -> bool {
+        false
+    }
 }
 
 /// 写入端：独立句柄（TCP/UDP clone、串口 try_clone），与读端互不阻塞。
 pub trait TransportWrite: Send {
     fn write_all(&mut self, data: &[u8]) -> io::Result<()>;
+
+    /// 指定一个取消位：置位后，正在等待对端的写入也会很快放弃。
+    /// 供独占链路的文件传输使用 —— 它同时握着读写两半，「读端销毁」这个放弃信号等不来。
+    /// 写入不会长时间等待的传输（UDP / HID）无需实现。
+    fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
 
     /// DTR 引脚（仅串口有意义；其余传输 no-op）
     fn set_dtr(&mut self, _on: bool) -> io::Result<()> {
@@ -262,18 +308,27 @@ pub trait TransportWrite: Send {
         Ok(())
     }
 
-    /// 终端 PTY 窗口尺寸调整（如 SSH 动态同步终端宽高；其余传输 no-op）
+    /// 终端 PTY 窗口尺寸调整（SSH WindowChange / Telnet NAWS；其余传输 no-op）
     fn resize_pty(&mut self, _cols: u16, _rows: u16) -> io::Result<()> {
         Ok(())
     }
 }
 
-/// 断线占位写端：自动重连期间替换掉旧写句柄（释放底层设备），send 报错直至重连成功。
-pub struct DeadWrite;
+/// 占位写端：掉线重连期间与断开后替换掉旧写句柄（释放底层设备），附带 send 应报的错误。
+pub struct DeadWrite(pub &'static str);
 
 impl TransportWrite for DeadWrite {
     fn write_all(&mut self, _data: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("未连接（自动重连中）"))
+        Err(io::Error::other(self.0))
+    }
+}
+
+/// 占位读端：一读就报告给定的错误。用来装配一个「一开始就掉线」的会话
+pub struct DeadRead(pub String);
+
+impl TransportRead for DeadRead {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other(self.0.clone()))
     }
 }
 
@@ -285,10 +340,14 @@ pub struct ConnPair {
 }
 
 /// 打开连接（按配置分发）。串口未编译 feature 时返回明确错误。
-pub fn open(config: &ConnConfig) -> io::Result<ConnPair> {
+///
+/// `cancel` 置位后尽快放弃并返回错误。自动重连在会话读线程里调用本函数，
+/// 而断开要等该线程退出 —— 传输若自顾自等到握手超时，用户点「断开」就会一直转圈。
+/// 网络类与 RTT 会检查它；串口 / USB 的 open 本身很快，不需要。
+pub fn open(config: &ConnConfig, cancel: &AtomicBool) -> io::Result<ConnPair> {
     match config {
-        ConnConfig::TcpClient { host, port } => tcp::open(host, *port),
-        ConnConfig::UdpClient { host, port } => udp::open(host, *port),
+        ConnConfig::TcpClient { host, port } => tcp::open(host, *port, cancel),
+        ConnConfig::UdpClient { host, port } => udp::open(host, *port, cancel),
         ConnConfig::Ssh {
             host,
             port,
@@ -296,8 +355,13 @@ pub fn open(config: &ConnConfig) -> io::Result<ConnPair> {
             password,
             cols,
             rows,
-        } => ssh::open(host, *port, username, password, *cols, *rows),
-        ConnConfig::Telnet { host, port } => telnet::open(host, *port),
+        } => ssh::open(host, *port, username, password, *cols, *rows, cancel),
+        ConnConfig::Telnet {
+            host,
+            port,
+            cols,
+            rows,
+        } => telnet::open(host, *port, *cols, *rows, cancel),
         #[cfg(feature = "rtt")]
         ConnConfig::Rtt {
             probe_selector,
@@ -311,6 +375,7 @@ pub fn open(config: &ConnConfig) -> io::Result<ConnPair> {
             *up_channel as usize,
             *down_channel as usize,
             *rtt_address,
+            cancel,
         ),
         #[cfg(not(feature = "rtt"))]
         ConnConfig::Rtt { .. } => Err(io::Error::other(
@@ -329,7 +394,8 @@ pub fn open(config: &ConnConfig) -> io::Result<ConnPair> {
             interface,
             out_ep,
             in_ep,
-        } => winusb::open(*vid, *pid, *interface, *out_ep, *in_ep),
+            serial,
+        } => winusb::open(*vid, *pid, serial.as_deref(), *interface, *out_ep, *in_ep),
         #[cfg(not(feature = "usb"))]
         ConnConfig::Winusb { .. } => Err(io::Error::other(
             "usb support not compiled (feature \"usb\")",
@@ -341,7 +407,21 @@ pub fn open(config: &ConnConfig) -> io::Result<ConnPair> {
             serial,
             report_id,
             strip_report_id,
-        } => hid::open(*vid, *pid, serial.as_deref(), *report_id, *strip_report_id),
+            interface,
+            usage_page,
+            usage,
+        } => hid::open(
+            &hid::Which {
+                vid: *vid,
+                pid: *pid,
+                serial: serial.as_deref(),
+                interface: *interface,
+                usage_page: *usage_page,
+                usage: *usage,
+            },
+            *report_id,
+            *strip_report_id,
+        ),
         #[cfg(not(feature = "usb"))]
         ConnConfig::Hid { .. } => Err(io::Error::other(
             "usb support not compiled (feature \"usb\")",
@@ -416,6 +496,50 @@ impl ConnConfig {
         }
     }
 
+    /// 设备不等主机连上就在发数据，接通时可能正处在一行中间
+    pub fn joins_midstream(&self) -> bool {
+        matches!(
+            self,
+            ConnConfig::Serial { .. }
+                | ConnConfig::Rtt { .. }
+                | ConnConfig::Winusb { .. }
+                | ConnConfig::Hid { .. }
+        )
+    }
+
+    /// 读得慢对端就发得慢，不会丢。其余的不等人：读得慢，系统或设备里那点缓冲就溢出
+    pub fn has_flow_control(&self) -> bool {
+        matches!(
+            self,
+            ConnConfig::TcpClient { .. } | ConnConfig::Ssh { .. } | ConnConfig::Telnet { .. }
+        )
+    }
+
+    /// 配置里显式给出的终端尺寸 (列, 行)
+    pub(crate) fn term_size(&self) -> Option<(u16, u16)> {
+        match *self {
+            ConnConfig::Ssh { cols, rows, .. } | ConnConfig::Telnet { cols, rows, .. } => {
+                cols.zip(rows)
+            }
+            _ => None,
+        }
+    }
+
+    /// 用当前终端尺寸取代建连时的（重新打开同一会话时）
+    pub(crate) fn set_term_size(&mut self, size: (u16, u16)) {
+        if let ConnConfig::Ssh { cols, rows, .. } | ConnConfig::Telnet { cols, rows, .. } = self {
+            (*cols, *rows) = (Some(size.0), Some(size.1));
+        }
+    }
+
+    /// 串口波特率；其他传输为 None
+    pub(crate) fn baud(&self) -> Option<u32> {
+        match *self {
+            ConnConfig::Serial { baud, .. } => Some(baud),
+            _ => None,
+        }
+    }
+
     /// 参数校验（连接前调用；非法返回 Err）
     pub fn validate(&self) -> Result<(), String> {
         match self {
@@ -431,8 +555,8 @@ impl ConnConfig {
             ConnConfig::TcpClient { host, port }
             | ConnConfig::UdpClient { host, port }
             | ConnConfig::Ssh { host, port, .. }
-            | ConnConfig::Telnet { host, port } => {
-                if host.is_empty() {
+            | ConnConfig::Telnet { host, port, .. } => {
+                if host.trim().is_empty() {
                     return Err("主机为空".into());
                 }
                 if *port == 0 {
@@ -500,6 +624,8 @@ mod tests {
             ConnConfig::Telnet {
                 host: "127.0.0.1".into(),
                 port: 23,
+                cols: None,
+                rows: None,
             },
             ConnConfig::Rtt {
                 probe_selector: String::new(),
@@ -514,6 +640,7 @@ mod tests {
                 interface: None,
                 out_ep: 0,
                 in_ep: 0,
+                serial: None,
             },
             ConnConfig::Hid {
                 vid: 0x1234,
@@ -521,8 +648,22 @@ mod tests {
                 serial: None,
                 report_id: 0,
                 strip_report_id: true,
+                interface: None,
+                usage_page: None,
+                usage: None,
             },
         ]
+    }
+
+    /// 旧版本保存的配置没有后来加的字段，仍要能读
+    #[test]
+    fn configs_saved_by_older_versions_still_parse() {
+        let hid =
+            r#"{"type":"hid","vid":1,"pid":2,"serial":"a:b","report_id":0,"strip_report_id":true}"#;
+        let usb = r#"{"type":"winusb","vid":1,"pid":2,"interface":null}"#;
+        for s in [hid, usb] {
+            serde_json::from_str::<ConnConfig>(s).expect(s);
+        }
     }
 
     /// `kind()` 必须与 serde 的 `type` 判别值逐字一致。

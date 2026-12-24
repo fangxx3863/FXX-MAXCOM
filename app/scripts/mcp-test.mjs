@@ -6,6 +6,7 @@
 //  - 部分C 复制：点「复制」把端点写进剪贴板，按钮短暂变「已复制」
 //  - 部分D 多标签页广播：新建标签页卡片立即就绪；在任一页改动都同步到所有页
 //  - 部分E 恢复默认：MCP 开关属功能设置，不被「恢复外观默认」重置
+//  - 部分F AI 改了会话选项：对应页的控件跟着变，且不把值又发回去（这部分桩了 Tauri IPC）
 //
 // 为什么用浏览器演示模式（与其它回归一致）：它走 api.ts 的 DEMO_MCP_STATUS 分支，
 // 足以验证「DOM 接线 + 状态渲染」，而不必桩一整套 Tauri IPC。
@@ -28,10 +29,11 @@ const readBundle = () => {
   const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
   return readFileSync(`dist/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
-    .replace(/export\s*\{[^}]*\}\s*;?/g, "");
+    .replace(/export\s*\{[^}]*\}\s*;?/g, "")
+    .replace(/\bimport\(/g, "__noChunk(");
 };
 
-function boot(seedSettings) {
+function boot(seedSettings, tauri) {
   const vc = new VirtualConsole();
   const errors = [];
   vc.on("jsdomError", (e) => errors.push(e.detail?.stack || e.message || String(e)));
@@ -47,6 +49,9 @@ function boot(seedSettings) {
   w.matchMedia = w.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   const noop = () => {};
   w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (k === "canvas" ? { width: 300, height: 150 } : noop) });
+  if (tauri) w.__TAURI_INTERNALS__ = tauri;
+  w.__noChunk = () => new Promise(() => {}); // 按需加载的分包与网络请求，这里都用不到
+  w.fetch = () => new Promise(() => {});
   if (seedSettings) w.localStorage.setItem(SETTINGS_KEY, JSON.stringify(seedSettings));
   try { w.eval(readBundle()); } catch (e) { errors.push(e.stack || String(e)); }
   return { w, errors };
@@ -211,8 +216,61 @@ async function main() {
   check("全流程无未捕获异常", errors.length === 0);
   if (errors.length) for (const e of errors.slice(0, 3)) console.error("  ", e);
 
+  await optionsFromMcp();
+
   console.log(`\n${fail === 0 ? "✓" : "✗"} mcp 设置页接线：${pass} 通过 / ${fail} 失败`);
   process.exit(fail === 0 ? 0 : 1);
+}
+
+/** 部分F：后端发来 conn://options */
+async function optionsFromMcp() {
+  const calls = [];
+  const listeners = new Map();
+  let nextId = 0;
+  const callbacks = new Map();
+  const { w, errors } = boot(null, {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    transformCallback: (fn) => (callbacks.set(++nextId, fn), nextId),
+    unregisterCallback() {},
+    invoke: async (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "plugin:event|listen") listeners.set(args.event, callbacks.get(args.handler));
+      return cmd.startsWith("list_") ? [] : null;
+    },
+  });
+  await settle(w, 50);
+  check("桩 IPC 下前端启动", w.__MAXCOM_READY__ === true);
+  const emit = listeners.get("conn://options");
+  check("监听 conn://options", typeof emit === "function");
+  const session = calls.findLast(([c]) => c === "set_active_session")?.[1].session;
+  const q = (sel) => w.document.querySelector(`.session-ui:not(.hidden-session) ${sel}`);
+  const idle = q("#idle-timeout");
+  check("自动重连初始为开", q("#auto-reconnect").checked === true);
+  const idleBefore = idle.value;
+
+  const options = {
+    auto_reconnect: false,
+    capturing: true,
+    log: { idle_timeout_ms: 77, timestamp_mode: "relative", encoding: "gbk", split_mode: "timeout" },
+  };
+  // 页面已关或只属于 AI 的会话：忽略
+  emit({ payload: { session: "mcp-only", options } });
+  check("别的会话不影响本页", q("#auto-reconnect").checked === true && idle.value === idleBefore);
+
+  const sent = calls.length;
+  emit({ payload: { session, options } });
+  check("自动重连开关跟随", q("#auto-reconnect").checked === false);
+  check("超时毫秒数跟随且可见", idle.value === "77" && !q("#idle-timeout-ctl").classList.contains("hidden"));
+  const labels = [...w.document.querySelectorAll(".session-ui:not(.hidden-session) .dd-label")].map((b) => b.textContent.trim());
+  check("编码下拉显示 GBK", labels.includes("GBK"));
+  check("捕获按钮变为停止并保存", q("#capture-bin-btn").classList.contains("recording"));
+  await settle(w, 30);
+  check("不把选项又发回后端", !calls.slice(sent).some(([c]) => /^set_(log|auto)|capture$/.test(c)));
+
+  emit({ payload: { session, options: { ...options, capturing: false } } });
+  check("AI 保存/取消后按钮复原", !q("#capture-bin-btn").classList.contains("recording"));
+  check("桩 IPC 全程无异常", errors.length === 0);
+  for (const e of errors.slice(0, 3)) console.error("  ", e);
 }
 
 await main();

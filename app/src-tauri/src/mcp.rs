@@ -291,11 +291,11 @@ impl Backend for AppBackend {
         // 因此 MCP 的连接/收发会自动同步到界面上；只有「显式指定一个不存在 id」才新建，
         // 那种会话没有界面标签页，挂丢弃式出口避免每字节白做一次 base64 + emit。
         self.state
-            .get_or_create_with(id, Some(Arc::new(maxcom_mcp::NullEvents)))
+            .get_or_create(id, Arc::new(maxcom_mcp::NullEvents))
     }
 
-    fn close_session(&self, id: &str) {
-        self.state.close(id);
+    fn close_session(&self, id: &str) -> bool {
+        self.state.release(id)
     }
 
     fn app_version(&self) -> String {

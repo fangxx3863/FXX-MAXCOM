@@ -57,7 +57,7 @@ AI 客户端通过 URL 接入。
 |---|---|
 | 发现（只读） | `list_serial_ports`、`list_usb_devices`、`list_hid_devices`、`list_probes`、`list_chips`、`list_sessions`、`server_info` |
 | 会话状态（只读） | `get_session_status`、`get_stats`、`read_io`、`get_plot_snapshot`、`get_capture_state` |
-| 会话控制 | `connect`、`cancel_connect`、`disconnect`、`close_session`、`send`、`set_dtr`、`set_rts`、`set_auto_reconnect`、`set_log_options`、`clear_log` |
+| 会话控制 | `connect`、`cancel_connect`、`disconnect`、`close_session`（标签页的会话只断开）、`send`、`set_dtr`、`set_rts`、`set_auto_reconnect`、`set_log_options`、`clear_log` |
 | 捕获 | `start_capture`、`save_capture`、`cancel_capture` |
 | 烧录 / 文件传输 | `flash_firmware`、`modem_transfer`、`cancel_modem_transfer` |
 
@@ -199,6 +199,8 @@ engine 已在用）。
     因此 `set_log_options` 做成**补丁式**（只改给出的字段，其余保持当前值，并回显完整结果），
     非法取值直接报错并列出可选值 —— 不做「缺省即默认值」的整体覆盖：那会让 AI 只想改
     分包方式，却把用户调好的编码/时间戳模式一起冲掉（静默破坏用户页面）。
+    改动随即通知界面（`conn://options`），对应标签页的控件跟着更新；否则控件显示旧值，
+    用户下次一动又把旧值整体写回去。
 
 ## 未纳入本轮
 

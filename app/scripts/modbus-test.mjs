@@ -95,8 +95,9 @@ check("parseRegList out-of-range throws", (() => { try { M.parseRegList("99999")
 check("parseRegList empty throws", (() => { try { M.parseRegList("   "); return false; } catch { return true; } })(), true);
 
 // ── 7. 响应累积器 ──
+const read3 = M.pendingOf(M.buildRead(1, 3, 0, 2)); // 从站 1 读 2 个保持寄存器
 const rx = new M.ModbusRx();
-rx.setPending(3);
+rx.setPending(read3);
 check("rx no pending parse when garbage", (() => { const r = rx.push([0xff, 0xfe, 0xfd]); return r.length; })(), 0);
 // 读保持寄存器响应帧: [01][03][04][00 0A][00 14][crc2]（大端 values=10,20）
 const split = M.appendCrc(Uint8Array.from([1, 3, 4, 0x00, 0x0a, 0x00, 0x14])); // 9 字节
@@ -111,13 +112,50 @@ check("rx pending cleared", rx.pending, false);
 
 // 无关字节在前：仍能扫到完整帧
 const rx2 = new M.ModbusRx();
-rx2.setPending(3);
+rx2.setPending(read3);
 const j = rx2.push([0xff, 0xfe, 0xfd, ...split]);
 check("rx skips noise", j.length, 1);
 check("rx noise-skip values", j[0]?.values, [10, 20]);
 
-// ── 8. 呼吸：ModbusRx.hex 不抛 ──
-check("rx hex getter", typeof new M.ModbusRx().hex, "string");
+// ── 8. 响应与请求对号 ──
+const reply = (slave, func, ...body) => M.appendCrc(Uint8Array.from([slave, func, ...body]));
+{
+  const r = new M.ModbusRx();
+  // 第一问超时放弃，响应迟到；随后的每一问都必须得到自己的值
+  r.setPending(M.pendingOf(M.buildRead(1, 3, 10, 1)));
+  r.clearPending();
+  r.push(reply(1, 3, 2, 0x03, 0xf2)); // 1010：迟到
+  const got = [];
+  for (const v of [2000, 2001, 2002]) {
+    r.setPending(M.pendingOf(M.buildRead(1, 3, 20, 1)));
+    got.push(...r.push(reply(1, 3, 2, v >> 8, v & 0xff)).flatMap((x) => x.values));
+  }
+  check("rx 迟到的响应不会让后续读数错位", got, [2000, 2001, 2002]);
+}
+{
+  const r = new M.ModbusRx();
+  r.setPending(M.pendingOf(M.buildRead(1, 3, 0, 2)));
+  check("rx 跳过其他从站的帧", r.push(reply(2, 3, 4, 0, 1, 0, 2)).length, 0);
+  check("rx 跳过数量不符的帧", r.push(reply(1, 3, 2, 0, 9)).length, 0);
+  check("rx 不符的帧之后仍能匹配", r.push(split)[0]?.values, [10, 20]);
+}
+{
+  const r = new M.ModbusRx();
+  r.setPending(M.pendingOf(M.buildRead(1, 1, 0, 9)));
+  check("rx 位读取按 9 位 = 2 字节匹配", [r.push(reply(1, 1, 1, 5)).length, r.push(reply(1, 1, 2, 5, 1)).length], [0, 1]);
+  r.setPending(M.pendingOf(M.buildWriteReg(1, 7, 3)));
+  check("rx 写响应核对回显地址", [r.push(reply(1, 6, 0, 8, 0, 3)).length, r.push(reply(1, 6, 0, 7, 0, 3)).length], [0, 1]);
+  r.setPending(M.pendingOf(M.buildRead(1, 3, 0, 2)));
+  check("rx 异常响应只核对从站与功能码", [r.push(reply(2, 0x83, 2)).length, r.push(reply(1, 0x83, 2))[0]?.kind], [0, "exception"]);
+  r.setPending(M.pendingOf(M.buildRead(0, 3, 0, 1)));
+  check("rx 向 0 号地址查询时接受从站自己的地址", r.push(reply(17, 3, 2, 0, 17)).length, 1);
+}
+
+// ── 9. 输入解析 ──
+check("parseNum 接受十进制与 0x", ["12", " 0x40 ", "0"].map(M.parseNum), [12, 64, 0]);
+check("parseNum 拒绝小数 / 负数 / 科学计数 / 空", ["1.5", "-1", "1e3", "", "abc", "0x"].map(M.parseNum), [null, null, null, null, null, null]);
+check("hexToBytes 拒绝非 hex 字符", (() => { try { hx("01 ZZ"); return false; } catch { return true; } })(), true);
+check("parseRegList 拒绝小数", (() => { try { M.parseRegList("1.5"); return false; } catch { return true; } })(), true);
 
 console.log(`\n结果: ${pass} 过, ${fail} 挂`);
 process.exit(fail ? 1 : 0);

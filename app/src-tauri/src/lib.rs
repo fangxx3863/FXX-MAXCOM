@@ -21,6 +21,8 @@ pub fn run() {
         .setup(|app| {
             let state = commands::AppState::new(app.handle().clone());
             app.manage(state.clone());
+            // 上次崩溃或被强行结束时留下的捕获文件，可能有几百 MB
+            std::thread::spawn(maxcom_engine::session::remove_stale_captures);
 
             // MCP 服务（ADR-0021）：仅桌面端编译，且只监听回环地址。
             // 默认随应用启动；`MAXCOM_MCP=off` 可关闭，`MAXCOM_MCP_PORT` 换端口。
@@ -36,10 +38,29 @@ pub fn run() {
                 }
             }
 
+            // 主窗口在 tauri.conf.json 里设了 create: false，由这里按同一份配置创建：
+            // 右键「粘贴」要读剪贴板，而 WebKitGTK / WebView2 默认不许网页读，只有构建时能放开
+            if let Some(conf) = app.config().app.windows.first().cloned() {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &conf)?
+                    .enable_clipboard_access()
+                    .build()?;
+            }
+
             #[cfg(windows)]
             win32::setup_win32_window(app.handle());
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<commands::AppState>();
+                state.outbox.detach(window.label());
+                // 主窗口关了（该问的已经问过）就退出：弹出的接收窗口还开着的话，
+                // 进程会一直留着、占着端口，而用户已经没有界面可以断开它
+                if window.label() == "main" {
+                    window.app_handle().exit(0);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_ports,
@@ -69,16 +90,23 @@ pub fn run() {
             commands::cancel_connect,
             commands::disconnect,
             commands::conn_state,
+            commands::transfer_running,
             commands::send,
             commands::resize_pty,
             commands::set_log_options,
             commands::set_filters,
             commands::set_color_rules,
+            commands::check_patterns,
             commands::clear_log,
             commands::get_stats,
             commands::set_plot_format,
             commands::set_plot_buffer,
             commands::plot_snapshot,
+            commands::plot_view,
+            commands::plot_hold,
+            commands::plot_clear,
+            commands::plot_skip_byte,
+            commands::plot_export_csv,
             commands::set_dtr,
             commands::set_rts,
             commands::set_auto_reconnect,
@@ -86,9 +114,22 @@ pub fn run() {
             commands::save_capture,
             commands::cancel_capture,
             commands::capture_state,
+            commands::start_log_capture,
+            commands::set_log_capture_hex,
+            commands::save_log_capture,
+            commands::cancel_log_capture,
+            commands::log_capture_state,
+            commands::attach_events,
+            commands::ack_events,
             commands::close_session,
             commands::save_text_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MAXCOM");
+        .build(tauri::generate_context!())
+        .expect("error while running MAXCOM")
+        .run(|app, event| {
+            // Tauri 随后直接结束进程，不会再有析构
+            if let tauri::RunEvent::Exit = event {
+                app.state::<commands::AppState>().shutdown();
+            }
+        });
 }

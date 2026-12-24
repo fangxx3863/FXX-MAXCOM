@@ -12,6 +12,8 @@ pub mod colorize;
 pub mod encoding;
 pub mod filter;
 pub mod framing;
+pub mod modem;
 pub mod plot;
 pub mod splitter;
 pub mod stats;
+pub mod telnet;

@@ -50,22 +50,6 @@ export interface Exception {
 
 export type ModbusResponse = ReadBits | ReadRegs | WriteEcho | Exception;
 
-/** Modbus 异常码描述 */
-export function exceptionText(code: number): string {
-  switch (code) {
-    case 1: return "Illegal function (非法功能)";
-    case 2: return "Illegal data address (非法数据地址)";
-    case 3: return "Illegal data value (非法数据值)";
-    case 4: return "Slave device failure (从站设备故障)";
-    case 5: return "Acknowledge (确认)";
-    case 6: return "Slave device busy (从站忙碌)";
-    case 8: return "Memory parity error (存储器奇偶错误)";
-    case 0x0a: return "Gateway path unavailable (网关路径不可用)";
-    case 0x0b: return "Gateway target device failed (网关目标设备无响应)";
-    default: return `Unknown exception (未知异常 ${code})`;
-  }
-}
-
 /** Modbus CRC16：init 0xFFFF，poly 0xA001（反射）。返回 16 位 CRC 值。 */
 export function crc16(data: Uint8Array): number {
   let crc = 0xffff;
@@ -173,24 +157,26 @@ export function bytesToHexSpaced(bytes: Uint8Array): string {
   return parts.join(" ").toUpperCase();
 }
 
-/** 解析 hex 字符串（允许空格 / 0x 前缀，忽略非法字符），返回字节数组。 */
+/** 解析 hex 字符串（允许空格 / 0x 前缀），返回字节数组；长度为奇数或混有非 hex 字符则抛错。 */
 export function hexToBytes(input: string): Uint8Array {
   const clean = input.replace(/0x/gi, "").replace(/\s+/g, "");
-  if (clean.length % 2 !== 0) throw new Error("hex 长度必须为偶数");
+  if (clean.length % 2 !== 0) throw new Error("odd hex length");
+  if (/[^0-9a-f]/i.test(clean)) throw new Error("bad hex digit");
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   return out;
 }
 
-/** 宽松地把用户输入解析成整数：支持 0x 前缀 / 十进制。 */
+/** 把用户输入解析成非负整数：十进制或 0x 前缀；小数、负数、科学计数一律视为无效。 */
 export function parseNum(text: string): number | null {
   const s = text.trim();
-  if (!s) return null;
-  const n = Number(s);
-  if (Number.isFinite(n)) return n;
-  if (/^0x[0-9a-f]+$/i.test(s)) return parseInt(s.slice(2), 16);
-  return null;
+  return /^(0x[0-9a-f]+|\d+)$/i.test(s) ? Number(s) : null;
 }
+
+/** 单次请求的数量上限（Modbus 规范）：受 256 字节的 RTU 帧长约束。 */
+export const MAX_READ_BITS = 2000;
+export const MAX_READ_REGS = 125;
+export const MAX_WRITE_REGS = 123;
 
 /** 把一串寄存器值文本（空格/逗号分隔，可十六进制）解析成 u16 数组。 */
 export function parseRegList(text: string): number[] {
@@ -198,10 +184,10 @@ export function parseRegList(text: string): number[] {
   const values: number[] = [];
   for (const tok of toks) {
     const n = parseNum(tok);
-    if (n === null || n < 0 || n > 0xffff) throw new Error(`非法的寄存器值: ${tok}`);
+    if (n === null || n > 0xffff) throw new Error(`bad register value: ${tok}`);
     values.push(n);
   }
-  if (!values.length) throw new Error("至少需要一个寄存器值");
+  if (!values.length) throw new Error("no register value");
   return values;
 }
 
@@ -212,69 +198,75 @@ export function responseLen(func: number, byteCount?: number): number {
   return 8; // 05/06/0x10 回显
 }
 
+/** 待响应请求的特征：迟到的旧响应 / 其他从站的帧靠它排除。 */
+export interface PendingReq {
+  addr: number;
+  func: number;
+  /** 读：响应应有的数据字节数 */
+  byteCount?: number;
+  /** 写：响应应回显的地址 */
+  address?: number;
+}
+
+/** 从请求帧取出匹配响应所需的特征。 */
+export function pendingOf(req: Uint8Array): PendingReq {
+  const [addr, func] = req;
+  const count = (req[4] << 8) | req[5];
+  if (func === 1 || func === 2) return { addr, func, byteCount: Math.ceil(count / 8) };
+  if (func === 3 || func === 4) return { addr, func, byteCount: count * 2 };
+  return { addr, func, address: (req[2] << 8) | req[3] };
+}
+
 /**
  * 响应累积器：接收原始字节 → 依据"待处理请求"提取一整帧并解析。
- * 不消费无关字节（保留在缓冲区，可由调用方展示）。
+ * 与请求不符的帧（从站 / 长度 / 回显地址不同）跳过，继续找后面的。
  */
 export class ModbusRx {
   private buf: number[] = [];
-  /** 当前待响应请求的功能码（未定义时不解析，仅累积） */
-  private pendingFunc: number | null = null;
+  private req: PendingReq | null = null;
 
   clearPending(): void {
-    this.pendingFunc = null;
+    this.req = null;
   }
-  setPending(func: number): void {
-    this.pendingFunc = func;
+  /** 登记新请求。此前收到的字节不可能是它的响应，一并丢弃，否则超时后迟到的旧响应会顶替它 */
+  setPending(req: PendingReq): void {
+    this.buf = [];
+    this.req = req;
   }
   get pending(): boolean {
-    return this.pendingFunc !== null;
-  }
-  reset(): void {
-    this.buf = [];
-    this.pendingFunc = null;
+    return this.req !== null;
   }
   /** 清空缓冲（用户点了清空） */
   clearBuf(): void {
     this.buf = [];
   }
-  get length(): number {
-    return this.buf.length;
-  }
-  get hex(): string {
-    return bytesToHexSpaced(Uint8Array.from(this.buf));
-  }
 
   /** 喂入字节，返回本次解析出的一或多个响应帧。 */
   push(bytes: number[] | Uint8Array): ModbusResponse[] {
-    for (const b of bytes) this.buf.push(b);
     const out: ModbusResponse[] = [];
-    if (this.pendingFunc !== null) this.scan(out);
+    if (!this.req) return out;
+    for (const b of bytes) this.buf.push(b);
+    this.scan(this.req, out);
     return out;
   }
 
-  private scan(out: ModbusResponse[]): void {
-    const pf = this.pendingFunc!;
+  private scan(req: PendingReq, out: ModbusResponse[]): void {
     const n = this.buf.length;
-    for (let i = 0; i + 4 <= n; i++) {
+    for (let i = 0; i + 5 <= n; i++) {
+      // 向 0 号（广播地址）读数是点对点查址的常见用法，从站以自己的地址应答
+      if (req.addr !== 0 && this.buf[i] !== req.addr) continue;
       const f = this.buf[i + 1];
-      const isException = f === (pf | 0x80);
-      const isNormal = f === pf;
-      if (!isException && !isNormal) continue;
-      let len: number;
-      if (isException) len = 5;
-      else if (f >= 1 && f <= 4) {
-        // 需要 byteCount 字节（i+2）；数据不足则继续扫描后续偏移，等待更多数据
-        if (i + 3 > n) continue;
-        len = 3 + this.buf[i + 2] + 2;
-      } else len = 8;
-      if (i + len > n) continue;
+      const isException = f === (req.func | 0x80);
+      if (!isException && f !== req.func) continue;
+      if (!isException && req.byteCount !== undefined && this.buf[i + 2] !== req.byteCount) continue;
+      if (!isException && req.address !== undefined && ((this.buf[i + 2] << 8) | this.buf[i + 3]) !== req.address) continue;
+      const len = responseLen(f, req.byteCount);
+      if (i + len > n) continue; // 数据不足：继续看后面的偏移，等待更多数据
       const frame = Uint8Array.from(this.buf.slice(i, i + len));
-      const crc = frame[len - 2] | (frame[len - 1] << 8);
-      if (crc16(frame.subarray(0, len - 2)) !== crc) continue; // 坏帧，跳到下一个偏移
+      if (!verifyFrame(frame)) continue; // 坏帧，跳到下一个偏移
       out.push(parseFrame(frame));
-      this.buf.splice(0, i + len);
-      this.pendingFunc = null;
+      this.buf = [];
+      this.req = null;
       return;
     }
     // 未找到有效帧：防止缓冲无限增长，超限丢最旧

@@ -13,7 +13,7 @@ crates/
   maxcom-engine/    传输层（串口/TCP/UDP/SSH/Telnet/RTT/USB/HID）+ 会话线程编排
   maxcom-mcp/       MCP 服务端（AI 工具接口，feature `server`，见 ADR-0021）
 app/
-  src/              前端 TypeScript（Vite；终端用 xterm.js，波形用 uPlot）
+  src/              前端 TypeScript（Vite；终端用 xterm.js，波形用 uPlot；图标一律用 icons.ts 自绘 SVG，不用 Emoji）
   src-tauri/        Tauri 薄胶水（commands/events + MCP 服务启动）
 documents/          设计与决策单一事实源（契约/ADR/SPEC 不变）
 ```
@@ -24,7 +24,7 @@ documents/          设计与决策单一事实源（契约/ADR/SPEC 不变）
 `http://127.0.0.1:8765/mcp`），把串口/USB/HID/探针枚举、会话收发、统计、固件烧录
 暴露为 MCP 工具，供任意 MCP 客户端（WorkBuddy / Claude / Cursor…）接入。
 
-- 开关/端口：设置页 →「🤖 AI 接入（MCP）」（可停止/重开、改监听端口、复制端点）；持久化在前端设置里
+- 开关/端口：设置页 →「AI 接入（MCP）」（可停止/重开、改监听端口、复制端点）；持久化在前端设置里
 - 端口冲突：绑定失败（`AddrInUse`）时**自动 +1 重试**（最多 32 次）；界面提示实际端口 ——
   任何地方都**不许假定实际端口 == 请求端口**（状态里 `port` 与 `requested_port` 是分开的）
 - 作用目标：工具省略 `session` 时作用于**用户当前查看的标签页**（前端 `activate()` 时经

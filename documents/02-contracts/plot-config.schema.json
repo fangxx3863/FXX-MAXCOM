@@ -25,9 +25,10 @@
           "title": "ASCII 分隔",
           "properties": {
             "type": { "const": "ascii_delimited" },
-            "delimiter": { "type": "string" },
-            "filter_prefix": { "type": "string", "description": "过滤前缀" },
-            "channel_count": { "type": "integer", "minimum": 1 }
+            "delimiter": { "type": "string", "description": "字段分隔符；空串或 auto = 自动识别。\\t 表示制表符" },
+            "filter_prefix": { "type": "string", "description": "过滤前缀：只解析以它开头（或日志前缀之后紧跟它）的行" },
+            "split": { "enum": ["channel", "package"], "default": "channel", "description": "channel = 逐点：每行给每个通道追加一个点；package = 分包：一行是一整组样本，整组替换一个通道" },
+            "channel_count": { "type": "integer", "minimum": 0, "description": "0 = 自动。逐点：固定列数；分包：无名数据包轮转的通道数（自动 = 1）" }
           },
           "required": ["type", "delimiter", "channel_count"]
         },

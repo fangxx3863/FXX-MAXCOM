@@ -1,8 +1,9 @@
 // 过滤与染色规则编辑面板：多会话版——每标签页独立实例，
 // 数据由 SessionApp 注入/收集（随标签页快照持久化），变更即推本会话引擎热更新。
-import type { SessionApi } from "../api";
-import { createDropdown, type DropdownHandle } from "../dropdown";
+import { checkPatterns, type SessionApi } from "../api";
+import { createDropdown } from "../dropdown";
 import { t } from "../i18n";
+import { iconEl } from "../icons";
 
 export interface FilterRuleUi {
   enabled: boolean;
@@ -36,8 +37,11 @@ export class RulesPanel {
   private colors: ColorRuleUi[];
   private master: boolean;
   private ansiYield: boolean;
-  private dropdowns: DropdownHandle[] = [];
-  private root: HTMLElement;
+  // 爆炸视图会把收发页搬出本会话的根节点，之后再从根节点查就找不到了：构造时就取好
+  private panel: HTMLElement;
+  private filterRows: HTMLElement;
+  private colorRows: HTMLElement;
+  private checkTurn = 0; // 连续编辑时只认最后一次检查的结果
 
   constructor(
     root: HTMLElement,
@@ -45,20 +49,22 @@ export class RulesPanel {
     initial: Partial<RulesSnapshot>,
     private onChange: () => void,
   ) {
-    this.root = root;
     this.filters = initial.filters ?? [];
     this.colors = initial.colors ?? [];
     this.master = initial.master ?? true;
     this.ansiYield = initial.ansiYield ?? true;
 
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector<T>(sel)!;
+    this.panel = q("#rules-panel");
+    this.filterRows = q("#flt-rows");
+    this.colorRows = q("#color-rows");
 
     q<HTMLButtonElement>("#toggle-rules").addEventListener("click", () => {
-      root.querySelector("#rules-panel")!.classList.toggle("hidden");
+      this.panel.classList.toggle("hidden");
     });
-    // 面板内 ✕ 关闭
+    // 面板内关闭按钮
     q<HTMLButtonElement>("#rules-close").addEventListener("click", () => {
-      root.querySelector("#rules-panel")!.classList.add("hidden");
+      this.panel.classList.add("hidden");
     });
 
     const masterChk = q<HTMLInputElement>("#color-master");
@@ -105,6 +111,7 @@ export class RulesPanel {
     this.renderFilters();
     this.renderColors();
     this.push(); // 创建时同步引擎
+    void this.markBad();
   }
 
   /** 收集当前规则（标签页快照持久化用） */
@@ -116,6 +123,22 @@ export class RulesPanel {
   private changed() {
     this.onChange();
     this.push();
+    void this.markBad();
+  }
+
+  /** 表达式编译不过的规则引擎只会跳过，用红框标出来；写法对不对由引擎的正则库说了算 */
+  private async markBad() {
+    const turn = ++this.checkTurn;
+    const rows = [
+      ...[...this.filterRows.querySelectorAll(".ms-content")].map((el, i) => ({ el, rule: this.filters[i] })),
+      ...[...this.colorRows.querySelectorAll(".ms-content")].map((el, i) => ({ el, rule: this.colors[i] })),
+    ] as { el: HTMLInputElement; rule: FilterRuleUi | ColorRuleUi }[];
+    const ok = await checkPatterns(rows.map((r) => enginePattern(r.rule))).catch(() => null);
+    if (!ok || turn !== this.checkTurn) return;
+    rows.forEach(({ el }, i) => {
+      el.classList.toggle("bad", !ok[i]);
+      el.title = ok[i] ? "" : t("rules.badRegex");
+    });
   }
 
   private push() {
@@ -124,7 +147,7 @@ export class RulesPanel {
         .filter((r) => r.pattern)
         .map((r, i) => ({
           name: `f${i}`,
-          pattern: (r.mode ?? "regex") === "string" ? escapeRegex(r.pattern) : r.pattern,
+          pattern: enginePattern(r),
           action: r.action,
           enabled: r.enabled,
         })),
@@ -137,7 +160,7 @@ export class RulesPanel {
         .map((r, i) => ({
           name: `u${i}`,
           bg_color: null,
-          pattern: (r.mode ?? "regex") === "string" ? escapeRegex(r.pattern) : r.pattern,
+          pattern: enginePattern(r),
           target: r.target,
           color: r.color,
           bold: r.bold,
@@ -147,8 +170,7 @@ export class RulesPanel {
   }
 
   private renderFilters() {
-    const holder = this.root.querySelector("#flt-rows")!;
-    holder.replaceChildren(
+    this.filterRows.replaceChildren(
       ...this.filters.map((rule, idx) => {
         const div = div_("flt-row");
         const chk = checkbox(rule.enabled, (v) => {
@@ -171,20 +193,18 @@ export class RulesPanel {
             this.changed();
           },
         });
-        this.dropdowns.push(mode);
         const dd = createDropdown({
           items: [
             { value: "hide", label: t("rules.hide") },
             { value: "show", label: t("rules.show") },
           ],
           value: rule.action,
-          width: 64,
+          width: 76,
           onChange: (v) => {
             rule.action = v as "show" | "hide";
             this.changed();
           },
         });
-        this.dropdowns.push(dd);
         const del = delBtn(() => {
           this.filters.splice(idx, 1);
           this.renderFilters();
@@ -197,8 +217,7 @@ export class RulesPanel {
   }
 
   private renderColors() {
-    const holder = this.root.querySelector("#color-rows")!;
-    holder.replaceChildren(
+    this.colorRows.replaceChildren(
       ...this.colors.map((rule, idx) => {
         const div = div_("color-row");
         const chk = checkbox(rule.enabled, (v) => {
@@ -221,7 +240,6 @@ export class RulesPanel {
             this.changed();
           },
         });
-        this.dropdowns.push(mode);
         const target = createDropdown({
           items: [
             { value: "match", label: t("rules.match") },
@@ -284,10 +302,16 @@ function textInput(value: string, placeholder: string, onChange: (v: string) => 
 }
 function delBtn(onClick: () => void): HTMLButtonElement {
   const el = document.createElement("button");
-  el.textContent = "✕";
+  el.className = "icon-btn close";
+  el.append(iconEl("close"));
   el.title = t("common.deleteRow");
   el.addEventListener("click", onClick);
   return el;
+}
+
+/** 发给引擎的表达式：引擎只认正则，「字符串匹配」先转义 */
+function enginePattern(r: { pattern: string; mode?: "regex" | "string" }): string {
+  return (r.mode ?? "regex") === "string" ? escapeRegex(r.pattern) : r.pattern;
 }
 
 /** 正则元字符转义：「字符串匹配」模式把用户输入当字面量，避免 [D] 被当成字符类 */

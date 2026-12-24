@@ -255,13 +255,14 @@ export interface TraceInput {
 export interface TraceResult {
   z?: number;   // im 方向输出阻抗 (Ω)
   w?: number;   // w 方向输出线宽 (mil, 显示前由 DOM 层除以单位系数)
-  warn?: string;
+  /** 超出公式适用范围：ratio = 线宽/高度比；cover = 覆盖层高度。文案见 tools.trace.warn.* */
+  warn?: "ratio" | "cover";
 }
 
 export function traceImpedance(topo: TraceTopo, dir: TraceDir, x: TraceInput): TraceResult {
-  const range = (w: number, h: number): string | undefined => {
+  const range = (w: number, h: number): "ratio" | undefined => {
     const r = w / h;
-    return r < 0.1 || r > 2.0 ? "线宽/高度比超出 0.1–2.0，结果仅供粗估" : undefined;
+    return r < 0.1 || r > 2.0 ? "ratio" : undefined;
   };
   switch (topo) {
     case "m": {
@@ -278,7 +279,7 @@ export function traceImpedance(topo: TraceTopo, dir: TraceDir, x: TraceInput): T
       const t = x.t!, h = x.h!, hp = x.hp!, w = x.w!, er = x.er;
       const erp = er * (1 - Math.exp((-1.55 * h) / hp));
       const z = (60 / Math.sqrt(erp)) * Math.log((5.98 * hp) / (0.8 * w + t));
-      return { z, warn: h / hp <= 1.2 ? "覆盖层高度 hp 必须小于基板高度 h（要求 h/hp > 1.2）" : undefined };
+      return { z, warn: h / hp <= 1.2 ? "cover" : undefined };
     }
     case "m-edge": {
       const t = x.t!, h = x.h!, s = x.s!, er = x.er;
@@ -315,7 +316,7 @@ export function traceImpedance(topo: TraceTopo, dir: TraceDir, x: TraceInput): T
       return { z: zd, warn: range(w, h) };
     }
   }
-  return { warn: "不支持的拓扑" };
+  return {};
 }
 
 // ── dB ↔ 线性（电压/功率）──

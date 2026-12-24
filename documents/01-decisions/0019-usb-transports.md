@@ -50,6 +50,13 @@ R7 技术栈锁以本 ADR 追加两枚 crate 入锁。
 `vid`/`pid`（winusb+hid）、`interface`/`out_ep`/`in_ep`（winusb，均可选/可自动）、
 `serial`/`report_id`/`strip_report_id`（hid）。`additionalProperties:false` 与 `required:["type"]` 不变。
 
+### 修订（2026-12-24，仿真设备实测后）
+
+- hid：「单报告设备首字节恒为 0x00」不成立——没有编号报告时系统不添加该字节，剥掉的是真实数据。
+  改为按报告描述符判断；长负载按报告长度拆分；新增 `interface`/`usage_page`/`usage` 选定复合设备的一项。
+- winusb：不再使用 `EndpointRead/Write`，直接管理端点传输（单包 IN 传输、STALL 就地恢复）；新增 `serial`。
+- 细节与已知限制见 `documents/03-modules/transport/SPEC.md` 2.2.1。
+
 ## 后果
 
 - 正面：串口/网络之外补齐 USB 原始通道与 HID 通道，覆盖自定义 USB 协议设备调试场景；

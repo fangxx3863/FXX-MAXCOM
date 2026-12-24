@@ -2,11 +2,14 @@
 // 探针/芯片/格式使用与顶栏一致的自绘下拉；浏览器演示模式可正常点击（模拟成功）。
 // 芯片候选来自 probe-rs 内置 target 列表（list_chips），并支持“自动检测”由探针识别目标。
 
+import { parseHexAddress } from "../connform";
 import { createDropdown, type DropdownHandle } from "../dropdown";
 import { IS_TAURI, flashFirmware, listChips, listProbes, onFlashProgress, pickFirmwarePath } from "../api";
 import type { SessionApi } from "../api";
 import { flattenChips, withAuto } from "../chips";
+import { setDeviceItems } from "../devicelist";
 import type { FlashConfig, FlashProgressDto, ModemProtocol, ConnState } from "../types";
+import { engineText } from "../enginetext";
 import { t } from "../i18n";
 
 export interface RttDefaults {
@@ -41,6 +44,7 @@ export class FlashPage {
   private progressLabelEl!: HTMLElement;
   private progressTimer: number | null = null;
   private busy = false;
+  private offProgress: () => void;
 
   private api: SessionApi;
   private protoDd!: DropdownHandle;
@@ -98,7 +102,7 @@ export class FlashPage {
     this.progressWrapEl = this.q("#flash-progress");
     this.progressBarEl = this.q("#flash-progress-bar");
     this.progressLabelEl = this.q("#flash-progress-label");
-    onFlashProgress((e) => this.handleProgress(e.progress));
+    this.offProgress = onFlashProgress((e) => this.handleProgress(e.progress));
 
     this.q("#flash-refresh-probes").addEventListener("click", () => void this.refreshProbes());
     this.q("#flash-browse").addEventListener("click", () => void this.browse());
@@ -144,10 +148,15 @@ export class FlashPage {
     }
   }
 
+  /** 关闭标签页：进度事件是全局的，不退订整页都会被它留住 */
+  dispose() {
+    this.offProgress();
+  }
+
   async refreshProbes() {
     try {
       const probes = await listProbes();
-      this.probeDd.setItems(probes.map((p) => ({
+      setDeviceItems(this.probeDd, "probe", probes.map((p) => ({
         value: p.selector,
         label: `${p.identifier} [${p.selector}]`,
       })));
@@ -167,16 +176,16 @@ export class FlashPage {
   }
 
   private config(): FlashConfig {
-    const binRaw = this.q<HTMLInputElement>("#flash-bin-base").value.trim();
-    const n = Number(binRaw);
+    const base = parseHexAddress(this.q<HTMLInputElement>("#flash-bin-base").value);
     return {
       probe_selector: this.probeDd.value,
       chip: this.chipDd.value.trim(),
       path: this.filePathEl.value.trim(),
       format: this.formatDd.value,
-      bin_base_address: binRaw ? (Number.isFinite(n) ? n : null) : null,
+      bin_base_address: base.ok ? base.value : null,
       verify: this.q<HTMLInputElement>("#flash-verify").checked,
       reset: this.q<HTMLInputElement>("#flash-reset").checked,
+      chip_erase: this.q<HTMLInputElement>("#flash-chip-erase").checked,
     };
   }
 
@@ -223,7 +232,7 @@ export class FlashPage {
     } else if (p.kind === "started" || p.kind === "progress") {
       if (p.kind === "started") this.showProgress(true, p.total <= 0);
       if (p.total > 0) {
-        const pct = Math.min(100, Math.round((p.size / p.total) * 100));
+        const pct = Math.min(100, Math.floor((p.size / p.total) * 100));
         this.progressBarEl.classList.remove("indeterminate");
         this.progressBarEl.style.width = pct + "%";
         this.progressLabelEl.textContent = `${op} ${pct}%`;
@@ -259,13 +268,16 @@ export class FlashPage {
     if (this.busy) return;
     const cfg = this.config();
     if (!cfg.path) return this.status(t("flash.noFile"), true);
+    // 地址填错绝不能当成「默认地址」烧下去
+    const base = this.q<HTMLInputElement>("#flash-bin-base").value;
+    if (!parseHexAddress(base).ok) return this.status(t("flash.badBase", { v: base }), true);
 
     this.setBusy(true);
     this.progressBarEl.style.background = "";
     this.showProgress(true, true); // 先不确定进度（连接探针/擦除阶段）
     this.status(t("flash.flashing", { path: cfg.path }));
     try {
-      const msg = await flashFirmware(cfg);
+      const msg = engineText(await flashFirmware(cfg));
       this.showProgress(false);
       this.status(runAfter ? t("flash.connectingRtt", { msg }) : msg);
       if (runAfter) {
@@ -319,7 +331,7 @@ export class FlashPage {
     this.setBusy(true);
     this.modemStopBtn.classList.remove("hidden"); // 传输期间显示“停止”，随时可强制中断
     this.progressBarEl.style.background = "";
-    this.showProgress(true, true); // 先 indeterminate（ZMODEM 全程可能不确定；X/Y 会用 total 切百分比）
+    this.showProgress(true, true); // 等接收端应答期间进度未知
     this.modemStatus(t("flash.modemSending", { proto: proto.toUpperCase() }));
     try {
       await this.api.modemTransfer(proto, path);

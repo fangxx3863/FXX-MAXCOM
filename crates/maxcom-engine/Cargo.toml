@@ -12,17 +12,23 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 crossbeam-channel = "0.5"
-telnet = "0.2"
 russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+socket2 = "0.6"
 bytes = "1"
+# 捕获文件里的本地时间
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 probe-rs = { version = "0.32", default-features = false, features = ["builtin-targets", "builtin-formats", "cmsisdap_v1"], optional = true }
 nusb = { workspace = true, optional = true }
 hidapi = { workspace = true, optional = true }
 
+# 错误码与 fcntl（std / socket2 / serialport 未提供的少数几处）
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["serial"]
-serial = ["dep:serialport", "dep:xmodem", "dep:ymodem", "dep:zmodem2"]
+serial = ["dep:serialport"]
 rtt = ["dep:probe-rs"]
 # USB 原始传输（winusb）+ HID 传输（桌面端启用；移动端不编译，避免 Android 链接问题）
 usb = ["dep:nusb", "dep:hidapi"]
@@ -37,17 +43,5 @@ optional = true
 
 [dependencies.serialport]
 version = "4"
-optional = true
-
-# 串口文件传输协议（烧录页 BL 交互：X/Y/ZMODEM）
-[dependencies.xmodem]
-version = "0.4"
-optional = true
-
-[dependencies.ymodem]
-version = "0.1"
-optional = true
-
-[dependencies.zmodem2]
-version = "0.7"
+features = ["usbportinfo-interface"] # 一个设备带多个串口时，靠接口号认准其中一个
 optional = true

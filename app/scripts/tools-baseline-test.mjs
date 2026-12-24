@@ -79,7 +79,7 @@ check("battery 10", has(val(h, "#bt-out"), "10"));
 h = set("battery-life", [["#bt-cap", "1000"], ["#bt-capu", "1"], ["#bt-cur", "100"], ["#bt-curu", "1"], ["#bt-outu", "24"]]);
 check("battery days=10/24", val(h, "#bt-out") === "0.416667");
 h = set("battery-life", [["#bt-cap", "1000"], ["#bt-capu", "1"], ["#bt-cur", "100"], ["#bt-curu", "1"], ["#bt-outu", "8760"]]);
-check("battery years=10/8760", val(h, "#bt-out") === "0.001142");
+check("battery years=10/8760", val(h, "#bt-out") === "0.00114155");
 // 单位只由右侧 #bt-outu 显示，输出值文本不应再含“小时/天/年”
 h = set("battery-life", [["#bt-cap", "1000"], ["#bt-capu", "1"], ["#bt-cur", "100"], ["#bt-curu", "1"]]);
 check("battery 输出不含单位文字", !has(val(h, "#bt-out"), "小时") && h.querySelector("#bt-outu").selectedOptions[0].textContent === "小时");
@@ -137,7 +137,7 @@ check("filter lc 隐藏R", h.querySelector("#flt-r-field").style.display === "no
 
 // ── 线径（AWG24 → 0.0201in / 0.5106mm / 404cmil）─
 h = set("wire-gauge", [["#wg-awg", "24"]]);
-check("wg in 0.0201", has(val(h, "#wg-in"), "0.020101"));
+check("wg in 0.0201", has(val(h, "#wg-in"), "0.0201008"));
 check("wg mm 0.5106", has(val(h, "#wg-mm"), "0.510559"));
 check("wg cmil 404", has(val(h, "#wg-cm"), "404"));
 
@@ -201,6 +201,11 @@ check("wt 1kg=2.2046lb", unit("weight", "kg", "lb", "1") === "2.204623" && unitS
 check("vol 1L=0.2642gal", unit("volume", "l", "gal", "1") === "0.264172" && unitSym("volume", "gal") === "gal (US)");
 check("force 1N=0.2248lbf", unit("force", "n", "lbf", "1") === "0.224809" && unitSym("force", "lbf") === "lbf");
 check("pwr 1hp=745.7W", unit("power", "hp", "w", "1") === "745.699872" && unitSym("power", "w") === "W");
+
+// 小于 1 的结果按有效数字显示：固定 6 位小数会把 0.0000025 四舍五入成 0.000003
+check("len 2.5mm=0.0000025km", unit("length", "mm", "km", "2.5") === "0.0000025");
+check("len 2.5mm→mile 误差 < 0.01%", Math.abs(Number(unit("length", "mm", "mi", "2.5")) / (2.5 / 1609344) - 1) < 1e-4);
+check("len 更小的值用指数", unit("length", "mm", "km", "0.0005") === "5.0000e-10");
 
 // ── 电容换算（单位自选 + 三位代码联动：改输入/单位会同步更新代码）──
 h = set("capacitance-conversion", [["#cap-in", "1000"], ["#cap-inu", "pf"]]);

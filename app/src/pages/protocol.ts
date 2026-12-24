@@ -33,7 +33,7 @@ export interface ProtoDef {
 
 /** CAN 面板：占位，待后续实现（挂载即显示敬请期待）。 */
 function canPanel(host: HTMLElement, _ctx: ProtoCtx): ProtoController {
-  host.innerHTML = `<div class="proto-can">${t("protocol.canSoon")}</div>`;
+  host.innerHTML = `<div class="proto-can empty-state">${t("protocol.canSoon")}</div>`;
   return {};
 }
 

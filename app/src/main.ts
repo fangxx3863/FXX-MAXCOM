@@ -3,22 +3,31 @@
 // 标签栏/持久化/事件路由由模块级 TabManager 承担。
 import "./styles.css";
 import { t, getLang, persistLang, applyStaticI18n, type Lang } from "./i18n";
-import { IS_TAURI, IS_MOBILE, makeApi, closeSession, setActiveSession, onRaw, onEntries, onState, pickSavePath, listProbes, listChips, listUsbDevices, listHidDevices, saveTextFile, openPopupWindow, mcpStatus, mcpSetEnabled, mcpSetPort } from "./api";
-import type { ConnConfig, ConnKind, ConnPhase, ConnState, DataFormat, DType, EntriesBatch, HidDeviceInfo, McpStatus, PlotSnapshotDto, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
+import { type SessionOptionsDto, IS_TAURI, IS_MOBILE, makeApi, closeSession, transferRunning, setActiveSession, onRaw, onEntries, onState, onOptions, pickSavePath, listProbes, listChips, listUsbDevices, listHidDevices, saveTextFile, openPopupWindow, terminalPopupOpen, mcpStatus, mcpSetEnabled, mcpSetPort } from "./api";
+import { defaultPort, formatRttAddress, isUserPort, parsePort, parseHexAddress, portAfterKindSwitch, hidConfig, hidDeviceKey, matchDeviceKey, parseBaud, parseDeviceKey, usbDeviceKey } from "./connform";
+import type { ConnConfig, ConnKind, ConnPhase, ConnState, HidDeviceInfo, McpStatus, PlotSnapshotDto, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
 import { DEFAULT_NUM_FMT, NUM_FMT_LIMITS, clampDigits, formatNumber, isNumFmtMode, normalizeNumFmt, type NumFmt, type NumFmtDigits, type NumFmtMode } from "./numfmt";
-import { createDropdown, type DropdownHandle } from "./dropdown";
+import { closeDropdown, createDropdown, type DropdownHandle } from "./dropdown";
+import { setDeviceItems } from "./devicelist";
 import { flattenChips, withAuto } from "./chips";
-import { openContextMenu, commonEditItems, type CtxItem } from "./contextmenu";
+import { openContextMenu, commonEditItems, writeClipboard, type CtxItem } from "./contextmenu";
+import { engineText, labelText } from "./enginetext";
+import { clampInput } from "./numinput";
+import { applyIcons, iconEl } from "./icons";
+import { applyTheme, buildThemeGrid, markTheme, onSystemThemeChange, terminalTheme, wireThemeButton } from "./theme";
+import { viewH, viewW } from "./viewport";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import { TerminalPage } from "./pages/terminal";
 import { LogViewPage } from "./pages/logview";
-import { PlotPage, Y_PRESETS, type PlotLayout, type ViewMode } from "./pages/plot";
+import { PlotPage } from "./pages/plot";
+import { PlotControls } from "./plotcontrols";
+import type { MockPlot } from "./mockplot";
 import { StatsPage } from "./pages/stats";
 import { FlashPage, type FlashRunConfig } from "./pages/flash";
 import { RulesPanel, type RulesSnapshot } from "./pages/rules";
 import { ProtocolPage } from "./pages/protocol";
 import { ToolsPage } from "./pages/tools";
-import { LogCapture, captureStem, resolveLogFmt, type CaptureLogFormat } from "./capture";
+import { captureStem, downloadTextFile, resolveLogFmt, type CaptureLogFormat } from "./capture";
 
 type PageId = "terminal" | "logview" | "plot" | "stats" | "flash" | "protocol" | "tools" | "settings";
 const PAGES: readonly PageId[] = ["terminal", "logview", "plot", "stats", "flash", "protocol", "tools", "settings"];
@@ -95,38 +104,6 @@ const NUM_FMT_LABEL_KEYS: Record<NumFmtMode, string> = {
   significant: "settings.numFmtDigitsSignificant",
   sci: "settings.numFmtDigitsSci",
 };
-const THEME_PRESETS: Record<string, string> = {
-  dark: "dark",
-  light: "light",
-  midnight: "midnight",
-  solar: "solar",
-  oled: "oled",
-  nord: "nord",
-  dracula: "dracula",
-  "solar-light": "solar-light",
-  orange: "orange",
-  red: "red",
-  green: "green",
-  pink: "pink",
-  purple: "purple",
-};
-
-const TERMINAL_THEMES: Record<string, { background: string; foreground: string; cursor: string }> = {
-  dark: { background: "#14161a", foreground: "#dce0e8", cursor: "#4da3ff" },
-  light: { background: "#eef1f6", foreground: "#12161d", cursor: "#6aa8ff" },
-  midnight: { background: "#0b1020", foreground: "#d5e2ff", cursor: "#6aa9ff" },
-  solar: { background: "#002b36", foreground: "#eee8d5", cursor: "#268bd2" },
-  oled: { background: "#000000", foreground: "#e8e8ea", cursor: "#4da3ff" },
-  nord: { background: "#2e3440", foreground: "#eceff4", cursor: "#88c0d0" },
-  dracula: { background: "#282a36", foreground: "#f8f8f2", cursor: "#bd93f9" },
-  "solar-light": { background: "#fdf6e3", foreground: "#586e75", cursor: "#268bd2" },
-  orange: { background: "#1a1206", foreground: "#ffe8c7", cursor: "#ff9838" },
-  red: { background: "#1c0a0d", foreground: "#ffdfe1", cursor: "#ff5b6a" },
-  green: { background: "#0a160d", foreground: "#dff5e4", cursor: "#39d97c" },
-  pink: { background: "#1b0e18", foreground: "#ffe1f2", cursor: "#ff6fb3" },
-  purple: { background: "#120a1e", foreground: "#eee4ff", cursor: "#a678ff" },
-};
-
 function loadSettings(): AppSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<AppSettings>;
@@ -136,13 +113,18 @@ function loadSettings(): AppSettings {
     const nf = normalizeNumFmt({ mode: st.numFmtMode, digits: st.numFmtDigits });
     st.numFmtMode = nf.mode;
     st.numFmtDigits = nf.digits;
+    // 旧版本不拦越界值，存档里可能有；范围与设置页各输入框的 min / max 一致
+    const within = (v: unknown, lo: number, hi: number, d: number) => (Number(v) ? Math.min(hi, Math.max(lo, Number(v))) : d);
+    st.logSize = within(st.logSize, 9, 28, DEFAULT_SETTINGS.logSize);
+    st.termSize = within(st.termSize, 8, 32, DEFAULT_SETTINGS.termSize);
+    st.logPageRows = within(st.logPageRows, 50, 5000, DEFAULT_SETTINGS.logPageRows);
     return st;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 let currentSettings = loadSettings();
-applyTheme();
+applyTheme(currentSettings.theme);
 
 // 手机/平板 UA 时标记 <html data-platform=mobile>，供 styles.css 对移动端做
 // 专属布局门控（桌面 UA 永不匹配，故不触发，桌面布局不受影响）。
@@ -150,28 +132,22 @@ if (IS_MOBILE) {
   document.documentElement.setAttribute("data-platform", "mobile");
 }
 
-function resolveThemeId(): string {
-  if (currentSettings.theme === "system") {
-    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
-  return THEME_PRESETS[currentSettings.theme] ?? "dark";
-}
-
-function applyTheme() {
-  document.documentElement.dataset.theme = resolveThemeId();
-}
-
-// 跟随系统时监听系统深浅色变化
-if (typeof window.matchMedia === "function") {
-  const mq = window.matchMedia("(prefers-color-scheme: light)");
-  mq.addEventListener?.("change", () => {
-    if (currentSettings.theme === "system") applyTheme();
-  });
-}
+// 跟随系统时监听系统深浅色变化（终端配色也要一起换）
+onSystemThemeChange(() => {
+  if (currentSettings.theme === "system") applySettingsToAll();
+});
 
 function deepCopy<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
+
+/** 改按钮文字但保留图标：带 .btn-label 的按钮，图标与文字是兄弟元素 */
+function setBtnLabel(btn: HTMLElement, text: string): void {
+  (btn.querySelector<HTMLElement>(".btn-label") ?? btn).textContent = text;
+}
+
+// 图标先填进静态 DOM 再留档模板：后面每个标签页克隆出来就带图标，不会闪
+applyIcons(document);
 
 // ── 会话模板：启动时把 #session-root 的静态子树克隆留档，之后每个标签页各克隆一份 ──
 const rootEl = document.getElementById("session-root")!;
@@ -263,17 +239,6 @@ function hex4(n: number): string {
   return n.toString(16).padStart(4, "0").toLowerCase();
 }
 
-/** 浏览器/演示模式：触发文本文件下载（Tauri 走 saveTextFile 落盘） */
-function downloadTextFile(name: string, content: string) {
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
 /** USB 设备下拉标签 */
 function usbDeviceLabel(d: UsbDeviceInfo): string {
   const label = d.product || d.manufacturer || "USB Device";
@@ -285,8 +250,11 @@ function usbDeviceLabel(d: UsbDeviceInfo): string {
 function hidDeviceLabel(d: HidDeviceInfo): string {
   const label = d.product || d.manufacturer || "HID Device";
   const sn = d.serial ? ` [${d.serial}]` : "";
-  const usage = d.usage_page ? ` (usage 0x${d.usage_page.toString(16).padStart(4, "0")})` : "";
-  return `${label}${sn}${usage}`;
+  // 复合设备有好几项同名，靠接口号与 usage 分辨
+  const iface = d.interface_number >= 0 ? t("hid.iface", { n: String(d.interface_number) }) : "";
+  const usage = d.usage_page ? `usage ${hex4(d.usage_page)}:${hex4(d.usage)}` : "";
+  const part = [iface, usage].filter(Boolean).join(", ");
+  return `${label}${sn}${part ? ` (${part})` : ""}`;
 }
 
 /** 指示灯样式 */
@@ -307,6 +275,10 @@ function connDotState(connected: boolean, phase: ConnPhase | undefined, hasError
   return "off";
 }
 
+/** 与 styles.css「小窗口下的收发页」的两档条件一致；移动端另有布局 */
+const smallWindow = () => !IS_MOBILE && window.matchMedia("(max-width: 900px), (max-height: 560px)").matches;
+const lowWindow = () => !IS_MOBILE && window.matchMedia("(max-height: 460px)").matches;
+
 // ══════════════════════════ 单个会话（一个标签页）══════════════════════════
 class SessionApp {
   readonly id: string;
@@ -325,10 +297,8 @@ class SessionApp {
   rtsOn = false;
   stateLabel: string | null = null;
   lastError: string | null = null;
-  /** 显式连接后需补发一次绘图格式（自动重连不补发，避免清空已缓冲的波形） */
-  private pendingPlotFmt = false;
-  /** 「取消」点下后等引擎确认：期间忽略重复点击，避免连点触发两次断开 */
-  private cancelPending = false;
+  /** 链路正常但需要用户知道的状况 */
+  linkNotice = "";
 
   currentPage: PageId = "logview";
 
@@ -341,9 +311,12 @@ class SessionApp {
 
   // 定时器
   timerHandle: number | null = null; // 定时发送
-  msLoopTimer: number | null = null; // 多字符串循环
+  private msLoopRun = 0; // 多字符串循环的当前编号，见 runMsLoop
   private hintTimer: number | null = null;
+  private notice: { msg: string; isError: boolean } | null = null; // 尚未收起的提示
   private quickFilterTimer: number | null = null;
+  /** 查找输入去抖（长日志下每键一次全量扫描） */
+  private findInputTimer: number | null = null;
 
   api: ReturnType<typeof makeApi>;
   terminalPage!: TerminalPage;
@@ -373,35 +346,27 @@ class SessionApp {
   chipDd!: DropdownHandle;
   newlineDd!: DropdownHandle;
   sendModeDd!: DropdownHandle;
-  plotFmtDd!: DropdownHandle;
-  plotDtypeDd!: DropdownHandle;
-  plotEndianDd!: DropdownHandle;
-  plotASplitDd!: DropdownHandle;
-  plotFrameLenDd!: DropdownHandle;
-  plotViewDd!: DropdownHandle;
-  plotLayoutDd!: DropdownHandle;
-  plotYRangeDd!: DropdownHandle;
+  plotControls!: PlotControls;
 
   historyIdx = -1;
   msRows: MsRow[];
-  private pendingPort: string | null = null;
-  private pendingProbe: string | null = null;
   /** 开启 HEX 显示前用户选的分包方式：关闭 HEX 后恢复。null=未处于 HEX 锁定时 */
   private hexPreSplit: string | null = null;
 
-  /** 日志捕获累计器（进行中非 null） */
   /** 本会话的收发/终端 page 容器（爆炸视图会把它们移出 this.el，缓存后 q() 仍可回退查找） */
   private pageEls: HTMLElement[] = [];
-  private logCapture: LogCapture | null = null;
+  /** 日志捕获的开始时刻（进行中非 null），用于默认文件名 */
+  private logCaptureStart: number | null = null;
+  private savingLog = false;
 
   /** 是否正在捕获日志（供关闭确认等模块级判断） */
   get isLogCapturing(): boolean {
-    return this.logCapture !== null;
+    return this.logCaptureStart !== null;
   }
 
   constructor(id: string, name: string | null, snap?: Record<string, string>) {
     this.id = id;
-    this.seqNo = ++seqCounter;
+    this.seqNo = ++tabCounter;
     this.customName = name;
     this.el = document.createElement("div");
     this.el.className = "session-ui hidden-session";
@@ -430,7 +395,7 @@ class SessionApp {
     this.wirePanels();
     this.wireSendArea();
     this.wireMultistr();
-    this.wirePlotControls();
+    this.plotControls = new PlotControls(this.q("#page-plot"), this.plotPage, this.api);
     this.applySettingsInputs(currentSettings);
     this.applyMcpStatus(lastMcpStatus);
     this.syncDirMark();
@@ -438,6 +403,7 @@ class SessionApp {
     rootEl.appendChild(this.el);
 
     if (snap) this.applySnapshot(snap);
+    else this.plotControls.push(); // 新标签页没有可恢复的设置；引擎没有格式就不解析，MCP 直接连上时会丢掉开头的数据
     void this.refreshPorts();
   }
 
@@ -491,7 +457,7 @@ class SessionApp {
       width: 120,
       onChange: (v) => {
         // 已连接时改波特率 → 自动断开并按新波特率重连（无需手动断开再连）
-        if (this.connected) {
+        if (this.connected && this.connKind === "serial" && this.baudRate() !== null) {
           // 重新构造配置：只改 baud，其余用「当前已建立连接的同一套参数」——toggleConnect(true)
           // 会重读各下拉当前值，这正好把用户需调整的参数一并应用。
           this.setHint(t("conn.baud.reconnect", { baud: v }), false);
@@ -504,17 +470,22 @@ class SessionApp {
     this.q("#refresh-ports").addEventListener("click", () => void this.refreshPorts());
 
     // ── USB (winusb) 设备枚举 ──
-    this.usbDeviceDd = createDropdown({ items: [], placeholder: t("conn.usb.placeholder"), width: 260 });
+    this.usbDeviceDd = createDropdown({
+      items: [],
+      placeholder: t("conn.usb.placeholder"),
+      width: 260,
+      onChange: () => {
+        this.usbIfaceDd.setValue(""); // 接口号属于原来那台设备
+        this.setUsbIfaceItems();
+      },
+    });
     this.q("#usb-device-dd").replaceWith(this.usbDeviceDd.el);
     // replaceWith 会丢掉 placeholder 上的 usb-only/hidden class，必须补回（syncConnTypeUI 靠它显隐）
     this.usbDeviceDd.el.classList.add("usb-only", "hidden");
-    this.usbIfaceDd = createDropdown({ items: [], placeholder: t("conn.usbIface.placeholder"), width: 100 });
+    this.usbIfaceDd = createDropdown({ items: [], placeholder: t("conn.usbIface.placeholder"), width: 150 });
     this.q("#usb-iface-dd").replaceWith(this.usbIfaceDd.el);
     this.usbIfaceDd.el.classList.add("usb-only", "hidden");
     this.q("#refresh-usb").addEventListener("click", () => void this.refreshUsbDevices());
-    this.usbDeviceDd.el.addEventListener("change", () => {
-      this.setUsbIfaceItems();
-    });
 
     // ── HID 设备枚举 ──
     this.hidDeviceDd = createDropdown({ items: [], placeholder: t("conn.hid.placeholder"), width: 260 });
@@ -585,8 +556,11 @@ class SessionApp {
       void this.api.setRts(this.rtsOn).catch((e) => this.setHint(t("conn.rts.error", { e })));
     });
 
-    this.q("#more-serial").addEventListener("click", () => this.q("#serial-setup").classList.toggle("hidden"));
-    this.q("#setup-ok").addEventListener("click", () => this.q("#serial-setup").classList.add("hidden"));
+    this.q("#more-serial").addEventListener("click", () => {
+      this.q("#serial-setup").classList.toggle("hidden");
+      this.placeSerialSetup();
+    });
+    this.q("#setup-ok").addEventListener("click", () => this.closeSerialSetup());
 
     const autoReconnectChk = this.q<HTMLInputElement>("#auto-reconnect");
     autoReconnectChk.addEventListener("change", () => void this.api.setAutoReconnect(autoReconnectChk.checked));
@@ -600,7 +574,17 @@ class SessionApp {
     });
     this.q("#tcp-host-dd").replaceWith(this.tcpHostDd.el);
 
-    this.probeDd = createDropdown({ items: [], placeholder: t("conn.probe.placeholder"), width: 150 });
+    this.q<HTMLInputElement>("#tcp-port").addEventListener("input", (e) => {
+      const el = e.target as HTMLInputElement;
+      // 清空 = 交还给默认值；「502e」这类读不出的内容 value 也是空，但不算清空
+      this.portByUser = el.value.trim() !== "" || el.validity.badInput;
+    });
+
+    this.probeDd = createDropdown({
+      items: [],
+      placeholder: t("conn.probe.placeholder"),
+      width: 150,
+    });
     this.q("#probe-dd").replaceWith(this.probeDd.el);
     this.q("#refresh-probes").addEventListener("click", () => void this.refreshProbes());
 
@@ -621,44 +605,56 @@ class SessionApp {
     this.q("#connect-btn").addEventListener("click", () => this.toggleConnect());
   }
 
+  /** 窄窗口时把串口设置面板往左挪进屏内、矮窗口时限高；界面缩放下 rect 是放大后的尺寸，要除回来 */
+  placeSerialSetup() {
+    const pop = this.q("#serial-setup");
+    pop.style.cssText = "";
+    const r = pop.getBoundingClientRect();
+    const k = r.width / pop.offsetWidth || 1;
+    const over = r.right - (viewW() - 8);
+    if (over > 0) pop.style.left = `${-over / k}px`;
+    // 很矮的窗口：放不下就在面板里滚动。平时不设，里面的下拉列表才能伸到面板外
+    const room = viewH() - 8 - r.top;
+    if (r.height > room) pop.style.cssText += `max-height:${Math.max(80, room / k)}px;overflow-y:auto`;
+  }
+
+  /** 收起串口设置面板；at 给出点击位置时，点在面板或它的按钮上不算 */
+  closeSerialSetup(at?: Element): boolean {
+    const pop = this.q("#serial-setup");
+    if (pop.classList.contains("hidden") || at?.closest(".serial-setup-wrap, .dd-popup")) return false; // 列表可能移到了面板外面
+    pop.classList.add("hidden");
+    return true;
+  }
+
   async refreshProbes() {
     try {
       const probes = await listProbes();
-      this.probeDd.setItems(
+      setDeviceItems(
+        this.probeDd,
+        "probe",
         probes.map((p) => ({
           value: p.selector,
           label: `${p.identifier} [${p.selector}]`,
         })),
       );
-      if (this.pendingProbe) {
-        this.probeDd.setValue(this.pendingProbe);
-        this.pendingProbe = "";
-      }
     } catch (e) {
       this.setHint(t("probe.enumerate.error", { e }));
     }
   }
 
-  /** USB 设备下拉数据（winusb 传输）。key = "vid:pid"（hex，小写）。 */
+  /** USB 设备下拉数据（winusb 传输），键见 usbDeviceKey */
   private usbDevs: UsbDeviceInfo[] = [];
 
   async refreshUsbDevices() {
     try {
       this.usbDevs = await listUsbDevices();
       const items = this.usbDevs.map((d) => ({
-        value: `${hex4(d.vid)}:${hex4(d.pid)}`,
+        value: usbDeviceKey(d),
         label: usbDeviceLabel(d),
       }));
-      this.usbDeviceDd.setItems(items);
-      if (this.pendingUsb) {
-        this.usbDeviceDd.setValue(this.pendingUsb);
-        this.pendingUsb = "";
-      }
+      this.usbDeviceDd.setValue(matchDeviceKey(this.usbDeviceDd.value, items.map((i) => i.value)));
+      setDeviceItems(this.usbDeviceDd, "usb", items);
       this.setUsbIfaceItems();
-      if (this.pendingUsbIface) {
-        this.usbIfaceDd.setValue(this.pendingUsbIface);
-        this.pendingUsbIface = "";
-      }
     } catch (e) {
       this.setHint(t("usb.enumerate.error", { e }));
     }
@@ -666,9 +662,12 @@ class SessionApp {
 
   /** 按当前选中的 USB 设备刷新接口下拉（key = 接口号字符串，"" = 自动） */
   private setUsbIfaceItems() {
-    const dev = this.usbDevs.find((d) => `${hex4(d.vid)}:${hex4(d.pid)}` === this.usbDeviceDd.value);
+    const dev = this.usbDevs.find((d) => usbDeviceKey(d) === this.usbDeviceDd.value);
+    const cur = this.usbIfaceDd.value;
     if (!dev || dev.interfaces.length === 0) {
-      this.usbIfaceDd.setItems([{ value: "", label: t("conn.usbIface.auto") }]);
+      const items = [{ value: "", label: t("conn.usbIface.auto") }];
+      if (!dev && cur) items.push({ value: cur, label: `${t("conn.usbIface.prefix")} ${cur}` }); // 设备没插上：选过的接口留着
+      this.usbIfaceDd.setItems(items);
       return;
     }
     this.usbIfaceDd.setItems(
@@ -679,27 +678,20 @@ class SessionApp {
     );
   }
 
-  /** HID 设备下拉数据（hid 传输）。key = "vid:pid[:serial]"（serial 非空用于区分同 VID:PID 多设备）。 */
+  /** HID 设备下拉数据（hid 传输），键见 hidDeviceKey */
   async refreshHidDevices() {
     try {
       const devs = await listHidDevices();
       const items = devs.map((d) => ({
-        value: `${hex4(d.vid)}:${hex4(d.pid)}${d.serial ? `:${d.serial}` : ""}`,
+        value: hidDeviceKey(d),
         label: hidDeviceLabel(d),
       }));
-      this.hidDeviceDd.setItems(items);
-      if (this.pendingHid) {
-        this.hidDeviceDd.setValue(this.pendingHid);
-        this.pendingHid = "";
-      }
+      this.hidDeviceDd.setValue(matchDeviceKey(this.hidDeviceDd.value, items.map((i) => i.value)));
+      setDeviceItems(this.hidDeviceDd, "hid", items);
     } catch (e) {
       this.setHint(t("hid.enumerate.error", { e }));
     }
   }
-
-  private pendingUsb = "";
-  private pendingUsbIface = "";
-  private pendingHid = "";
 
   /** 从 probe-rs 拉取内置目标芯片候选（浏览器演示模式用少量内置列表）。 */
   private async loadChips() {
@@ -724,14 +716,7 @@ class SessionApp {
     try {
       const ports = await this.api.listPorts();
       for (const p of ports) PORT_NAMES.set(p.device, p.description || "");
-      this.portDd.setItems(
-        ports.map((p) => ({ value: p.device, label: formatPortLabel(p) })),
-      );
-      // 恢复的端口可能不在当前列表（设备未插上）：setValue 可显示任意值，保住用户配置不被重置
-      if (this.pendingPort) {
-        this.portDd.setValue(this.pendingPort);
-        this.pendingPort = null;
-      }
+      setDeviceItems(this.portDd, "port", ports.map((p) => ({ value: p.device, label: formatPortLabel(p) })));
     } catch {
       /* 浏览器演示模式由 mock 提供 */
     }
@@ -749,14 +734,20 @@ class SessionApp {
     this.connTypeDd.setValue(kind);
     if (!byLink) {
       const portEl = this.q<HTMLInputElement>("#tcp-port");
-      if ((kind === "ssh" || kind === "telnet") && (portEl.value === "" || portEl.value === "8888")) {
-        portEl.value = kind === "ssh" ? "22" : "23";
-      }
+      portEl.value = portAfterKindSwitch(portEl.value, this.portByUser, kind);
       if (kind === "rtt") void this.refreshProbes();
       if (kind === "winusb") void this.refreshUsbDevices();
       if (kind === "hid") void this.refreshHidDevices();
     }
     this.syncConnTypeUI();
+  }
+
+  /** 端口框里的值是用户自己填的（或恢复出来的用户值）→ 切换类型时不得改写 */
+  private portByUser = false;
+
+  /** 当前类型是否为带远端终端的链路（需要同步窗口尺寸） */
+  private isRemoteTerminal(): boolean {
+    return this.connKind === "ssh" || this.connKind === "telnet";
   }
 
   private syncConnTypeUI() {
@@ -792,54 +783,122 @@ class SessionApp {
     return this.phase === "connecting" || this.phase === "reconnecting";
   }
 
+  /** 断开 / 取消还没返回（没有在断开时为已完成） */
+  private releasing: Promise<void> = Promise.resolve();
+  /** 正在发起连接：期间的重复点击不理会 */
+  private opening = false;
+  /** 每次断开 +1：排队等着的连接据此知道自己已被取消 */
+  private linkTurn = 0;
+  /** 收到过的状态事件数，见 syncConnState */
+  private stateSeq = 0;
+
   private async toggleConnect(forceConnect = false) {
-    // ① 连接中 / 自动重连中 → 本次点击是「取消」：先给界面反馈，再中止后端过程。
-    //    不等握手返回（SSH 最长 20s）、也要能掐断自动重连循环 —— 用户不该被迫等或
-    //    靠「再点一次连接弹报错」来停止重连。
-    if (!forceConnect && this.isBusy()) {
-      if (this.cancelPending) return; // 防连点：等待后端确认期间忽略重复点击
-      this.cancelPending = true;
-      this.setConnPhase("disconnected"); // 乐观：按钮/指示灯立刻回到未连接
-      try {
-        await this.api.cancelConnect(); // 掐掉进行中的连接尝试
-        await this.api.disconnect(); // 掐掉自动重连循环（会话仍在时）
-      } catch {
-        /* 忽略：状态以随后的事件为准 */
-      }
-      this.cancelPending = false;
-      return;
-    }
-    // ② 已连接 → 断开（后端同时会中止连接尝试与重连循环）
-    if (this.connected && !forceConnect) {
+    if (!sessions.has(this.id)) return; // 标签页已关：「烧录并运行」烧完才走到这里
+    // 已连接 → 断开；连接中 / 自动重连中 → 「取消」。
+    // 界面先变，不等握手返回（SSH 最长 20s），也要能掐断自动重连循环
+    if (!forceConnect && (this.connected || this.isBusy())) {
+      const busy = this.isBusy();
+      this.linkTurn++;
       this.setConnPhase("disconnected");
-      try {
-        await this.api.disconnect();
-      } catch {
-        /* 忽略 */
-      }
+      this.releasing = this.release(busy, this.releasing);
       return;
     }
-    // ③ 连接意图（含 forceConnect：先释放后端可能残留/仍占用的连接，单连接设计）
-    let backend = this.connected;
+    if (this.opening) return;
+    this.opening = true;
     try {
-      backend = (await this.api.connState()).connected;
+      await this.openLink();
+    } finally {
+      this.opening = false;
+    }
+  }
+
+  private async release(cancel: boolean, prev: Promise<void>) {
+    try {
+      if (cancel) await this.api.cancelConnect(); // 掐掉进行中的连接尝试
+      await this.api.disconnect(); // 断开会话，含自动重连循环
+    } catch {
+      /* 忽略：状态以随后的核对为准 */
+    }
+    await prev;
+    if (!this.opening) await this.syncConnState(); // 有连接在排队时由它收尾核对
+  }
+
+  /** 按顶栏的设置连接；引擎里还有连接（刚点的断开没做完、MCP 建立的、换波特率）就先断开 */
+  private async openLink() {
+    const turn = this.linkTurn;
+    if (this.connKind === "serial" && !this.portDd.value) await this.refreshPorts(); // 刚启动列表还没到，或刚插上还没刷新
+    if (turn !== this.linkTurn) return; // 等待期间关了标签页
+    const cfg = this.connConfig();
+    if (!cfg) return;
+    let backend = this.connected;
+    // 立刻把按钮切成「取消 + 转圈」：connect 只是「开始连接」，结果经 state 事件回来
+    // （连接失败也走事件 → 顶栏红点 + 错误文案，不再弹模态框打断操作）
+    this.setConnPhase("connecting");
+    await this.releasing;
+    try {
+      const st = await this.api.connState();
+      backend = st.connected || st.phase === "reconnecting";
     } catch {
       /* 查询失败：沿用本地状态 */
     }
-    if (backend) {
-      try {
-        await this.api.disconnect();
-      } catch {
-        /* 忽略 */
-      }
-      this.connected = false;
+    if (backend) await this.api.disconnect().catch(() => {});
+    if (turn !== this.linkTurn) return; // 等待期间用户点了取消
+    void this.api.setAutoReconnect(this.q<HTMLInputElement>("#auto-reconnect").checked);
+    // 串口默认拉高 DTR/RTS（多数设备期望的打开姿态）；连接建立后由 onLinkUp 下发
+    if (cfg.type === "serial") {
+      this.dtrOn = true;
+      this.rtsOn = true;
+      this.q<HTMLInputElement>("#dtr-chk").checked = true;
+      this.q<HTMLInputElement>("#rts-chk").checked = true;
     }
+    this.setConnPhase("connecting"); // 旧连接的「已断开」可能刚刚到达
+    try {
+      await this.api.connect(cfg);
+    } catch (e) {
+      // 仅前置错误会同步 reject（参数非法 / 会话已被占用 / 线程创建失败）
+      if (turn === this.linkTurn) this.setConnPhase("disconnected", String(e));
+      this.setHint(t("conn.connectError", { e }));
+    }
+    // 发起期间点了取消或关了标签页：两条命令到引擎的先后不定，连接可能排在后面才开始
+    if (!sessions.has(this.id)) return closeSession(this.id);
+    if (turn !== this.linkTurn) await this.api.disconnect().catch(() => {});
+    await this.syncConnState();
+  }
+
+  /**
+   * 断开 / 连接返回后与引擎核对一次：界面是先变的，引擎的实际状态可能不同
+   * （MCP 同时在操作、连接被拒绝时原有连接还在）。查询期间又来了事件就重查，免得用旧结果盖掉新状态。
+   */
+  private async syncConnState() {
+    for (let i = 0; i < 5; i++) {
+      const seq = this.stateSeq;
+      const st = await this.api.connState().catch(() => null);
+      if (!st || !sessions.has(this.id)) return;
+      if (seq !== this.stateSeq) continue;
+      const busy = st.phase === "connecting" || st.phase === "reconnecting";
+      if (st.connected !== this.connected || busy !== this.isBusy()) this.applyConnState(st);
+      return;
+    }
+  }
+
+  /** 顶栏的波特率；填错时提示并返回 null，不拿别的值代替 */
+  private baudRate(): number | null {
+    const baud = parseBaud(this.baudDd.value);
+    if (baud.ok) return baud.value;
+    this.setHint(t("conn.badBaud", { v: this.baudDd.value }));
+    return null;
+  }
+
+  /** 由顶栏各项拼出连接参数；填错或没填时提示并返回 null，原有连接不动 */
+  private connConfig(): ConnConfig | null {
     let cfg: ConnConfig;
     if (this.connKind === "serial") {
+      const baud = this.baudRate();
+      if (baud === null) return null;
       cfg = {
         type: "serial",
         port: this.portDd.value,
-        baud: Number(this.baudDd.value) || 115200,
+        baud,
         data_bits: Number(this.databitsDd.value) || 8,
         parity: this.parityDd.value as "none" | "even" | "odd",
         stop_bits: this.stopbitsDd.value === "2" ? ("2" as const) : ("1" as const),
@@ -851,45 +910,50 @@ class SessionApp {
       };
       if (!cfg.port) {
         alert(t("conn.noPort"));
-        return;
+        return null;
       }
     } else if (this.connKind === "rtt") {
       const probe = this.probeDd.value;
       const chip = this.chipDd.value.trim();
-      const up = Math.max(0, Number(this.q<HTMLInputElement>("#rtt-up").value) || 0);
-      const down = Math.max(0, Number(this.q<HTMLInputElement>("#rtt-down").value) || 0);
+      const up = clampInput(this.q("#rtt-up"), 0);
+      const down = clampInput(this.q("#rtt-down"), 0);
       const addrRaw = this.q<HTMLInputElement>("#rtt-addr").value.trim();
-      const rtt_address = addrRaw ? Number(addrRaw) || 0 : null;
+      const addr = parseHexAddress(addrRaw);
+      if (!addr.ok) {
+        alert(t("conn.badRttAddr", { v: addrRaw }));
+        return null;
+      }
       // 空芯片名 / "auto" → probe-rs 自动识别目标芯片（后端处理），故不强制填写
-      cfg = { type: "rtt", probe_selector: probe, chip, up_channel: up, down_channel: down, rtt_address };
+      cfg = { type: "rtt", probe_selector: probe, chip, up_channel: up, down_channel: down, rtt_address: addr.value };
     } else if (this.connKind === "winusb") {
       const key = this.usbDeviceDd.value;
-      const parts = key.split(":");
-      const vid = parseInt(parts[0] ?? "", 16) || 0;
-      const pid = parseInt(parts[1] ?? "", 16) || 0;
+      const { vid, pid, serial } = parseDeviceKey(key);
       const ifaceRaw = this.usbIfaceDd.value;
       const ifaceNum = ifaceRaw === "" ? null : Number(ifaceRaw);
-      cfg = { type: "winusb", vid, pid, interface: ifaceNum };
+      cfg = { type: "winusb", vid, pid, serial, interface: ifaceNum };
       if (!key) {
         alert(t("conn.noUsb"));
-        return;
+        return null;
       }
     } else if (this.connKind === "hid") {
       const key = this.hidDeviceDd.value;
-      const parts = key.split(":");
-      const vid = parseInt(parts[0] ?? "", 16) || 0;
-      const pid = parseInt(parts[1] ?? "", 16) || 0;
-      const serial = parts.length > 2 ? parts.slice(2).join(":") : null;
-      const report_id = Math.max(0, Number(this.q<HTMLInputElement>("#hid-report-id").value) || 0);
+      const report_id = clampInput(this.q("#hid-report-id"), 0);
       const strip_report_id = this.q<HTMLInputElement>("#hid-strip").checked;
-      cfg = { type: "hid", vid, pid, serial, report_id, strip_report_id };
+      cfg = hidConfig(key, report_id, strip_report_id);
       if (!key) {
         alert(t("conn.noHid"));
-        return;
+        return null;
       }
     } else {
       const host = this.tcpHostDd.value;
-      const port = Number(this.q<HTMLInputElement>("#tcp-port").value) || 8888;
+      const portEl = this.q<HTMLInputElement>("#tcp-port");
+      const portRaw = portEl.value;
+      const parsed = parsePort(portRaw, this.connKind);
+      if (portEl.validity.badInput || !parsed.ok) {
+        alert(t("conn.badPort", { v: portRaw }));
+        return null;
+      }
+      const port = parsed.value;
       if (this.connKind === "ssh") {
         cfg = {
           type: "ssh",
@@ -901,7 +965,7 @@ class SessionApp {
           rows: this.terminalPage.getRows(),
         };
       } else if (this.connKind === "telnet") {
-        cfg = { type: "telnet", host, port };
+        cfg = { type: "telnet", host, port, cols: this.terminalPage.getCols(), rows: this.terminalPage.getRows() };
       } else {
         cfg = {
           type: this.connKind === "tcp_client" ? ("tcp_client" as const) : ("udp_client" as const),
@@ -912,36 +976,20 @@ class SessionApp {
       saveTcpHost(host);
       for (const s of sessions.values()) s.refreshTcpHostItems();
     }
-    void this.api.setAutoReconnect(this.q<HTMLInputElement>("#auto-reconnect").checked);
-    // 串口默认拉高 DTR/RTS（多数设备期望的打开姿态）；连接建立后由 onLinkUp 下发
-    if (this.connKind === "serial") {
-      this.dtrOn = true;
-      this.rtsOn = true;
-      this.q<HTMLInputElement>("#dtr-chk").checked = true;
-      this.q<HTMLInputElement>("#rts-chk").checked = true;
-    }
-    // 立刻把按钮切成「取消 + 转圈」：connect 只是「开始连接」，结果经 state 事件回来
-    // （连接失败也走事件 → 顶栏红点 + 错误文案，不再弹模态框打断操作）
-    this.pendingPlotFmt = true;
-    this.setConnPhase("connecting");
-    this.api.connect(cfg).catch((e) => {
-      // 仅前置错误会同步 reject（参数非法 / 会话已被占用 / 线程创建失败）
-      this.setConnPhase("disconnected", String(e));
-      this.setHint(t("conn.connectError", { e }));
-    });
+    return cfg;
   }
 
   /** 烧录页“一键运行”：把探针/芯片信息带回顶栏 RTT 配置并自动连接 */
   private connectRttAfterFlash(cfg: FlashRunConfig) {
+    if (!sessions.has(this.id)) return; // 烧录期间标签页已关
     this.connTypeDd.setValue("rtt");
     this.connKind = "rtt";
-    // 顶栏探针列表可能尚未加载（异步），用 pendingProbe 保证 refreshProbes 完成后回填
-    this.pendingProbe = cfg.probe_selector;
     this.probeDd.setValue(cfg.probe_selector);
     this.chipDd.setValue(cfg.chip);
     (this.q("#rtt-up") as HTMLInputElement).value = String(cfg.up_channel);
     (this.q("#rtt-down") as HTMLInputElement).value = String(cfg.down_channel);
-    (this.q("#rtt-addr") as HTMLInputElement).value = cfg.rtt_address == null ? "" : String(cfg.rtt_address);
+    // 地址本来就取自这个输入框；为 null 时可能是填错了 —— 保留原文，由 toggleConnect 提示，不静默改成自动扫描
+    if (cfg.rtt_address != null) (this.q("#rtt-addr") as HTMLInputElement).value = formatRttAddress(cfg.rtt_address);
     this.syncConnTypeUI();
     // 强制连接：无论当前是否已有连接（含后端残留 active），先同步并在 toggleConnect 内释放再连。
     void this
@@ -949,8 +997,14 @@ class SessionApp {
       .catch((e) => this.setHint(t("rtt.switchError", { e })));
   }
 
+  /** 界面上显示的连接标签；stateLabel 保持引擎原文（捕获文件名取自它） */
+  get connText(): string {
+    return labelText(this.stateLabel ?? "");
+  }
+
   /** 连接状态事件（引擎推送，经全局路由进入） */
   applyConnState(s: ConnState) {
+    this.stateSeq++;
     const wasConnected = this.connected;
     this.connected = s.connected;
     // 旧后端不带 phase：按 connected/error 兜底推断，行为与改动前一致
@@ -963,30 +1017,34 @@ class SessionApp {
     // 只在链路确实可用时回填；断开态不回填，让用户的选择留着便于原样重连。
     // 注意只回填**类型**、不动地址输入：那些字段是用户"下一次连接"的填写区，
     // 本次链路的确切目标由顶栏 #conn-label（引擎给的 label）权威表示。
-    if (s.connected && s.kind && s.kind !== this.connKind) this.switchConnKind(s.kind, true);
+    if (s.connected && s.kind && s.kind !== this.connKind) {
+      this.switchConnKind(s.kind, true);
+      markSnapDirty(); // 可能是后台标签，定时比对只看当前标签
+    }
     this.lastError = s.error ?? null;
-    if (s.connected) this.cancelPending = false;
+    this.linkNotice = (s.connected && s.notice) || "";
+    if (s.connected) {
+      // 每次建立都收尾（不看 wasConnected）：自动重连时断开事件可能已被合并掉
+      this.logViewPage.closeOpenRow();
+    }
     if (!s.connected) this.terminalPage.clear();
-    else if (this.connKind === "ssh") this.terminalPage.syncPtySize();
+    else if (this.isRemoteTerminal()) this.terminalPage.syncPtySize();
     this.protocolPage.setConnected(s.connected);
     this.renderConnUI();
     renderTabs();
     if (s.connected && !wasConnected) this.onLinkUp();
   }
 
-  /** 链路建立后的补发（显式连接的绘图格式 + DTR/RTS + SSH PTY 尺寸） */
+  /** 链路建立后的补发（显式连接的绘图格式 + DTR/RTS + SSH/Telnet 窗口尺寸） */
   private onLinkUp() {
     // DTR/RTS 无条件下发：连接可能是 **MCP 侧发起**的，此时本地 connKind（顶栏下拉的
     // 选择）未必与真实链路一致（AI 说"连了串口"，而用户下拉还停在 TCP），
     // 按 connKind 门控会漏掉这次补发。非串口传输的 setDtr/setRts 是 no-op，多发无副作用。
     void this.api.setDtr(this.dtrOn).catch(() => {});
     void this.api.setRts(this.rtsOn).catch(() => {});
-    if (this.connKind === "ssh") this.terminalPage.syncPtySize();
-    // 仅显式连接后下发一次绘图格式（自动重连不重发，否则会清空已缓冲的波形）
-    if (this.pendingPlotFmt) {
-      this.pendingPlotFmt = false;
-      void this.api.setPlotFormat(this.buildPlotFormat()).catch(() => {});
-    }
+    if (this.isRemoteTerminal()) this.terminalPage.syncPtySize();
+    // 每次都下发绘图格式：连接也可能由 MCP 发起；与当前相同则引擎不动已有波形
+    this.plotControls.push();
   }
 
   /** 乐观更新本地连接阶段（点击后立刻反馈，随后被引擎事件覆盖/校正） */
@@ -1040,14 +1098,26 @@ class SessionApp {
         : t("conn.reconnecting", { n: String(this.reconnectAttempt) })
       : hasError
         ? t("state.error", { e: this.lastError ?? "" })
-        : (this.stateLabel ?? "");
+        : this.connected && this.linkNotice
+          ? `${engineText(this.linkNotice)} · ${this.connText}`
+          : this.connText;
     const labelEl = this.q("#conn-label");
     labelEl.textContent = label;
     labelEl.title = label;
-    labelEl.classList.toggle("bad", hasError);
+    labelEl.classList.toggle("bad", hasError || (this.connected && !!this.linkNotice));
 
-    // 状态栏
+    this.renderStatusBar(busy, hasError);
+  }
+
+  /** 状态栏左端：平时是连接状态；看不见发送区的提示时（不在收发页，或窗口很矮）借它显示提示 */
+  private renderStatusBar(busy = this.isBusy(), hasError = !this.connected && this.lastError !== null) {
     const sb = this.q("#sb-state");
+    if (this.notice && (this.currentPage !== "logview" || lowWindow())) {
+      sb.textContent = sb.title = this.notice.msg;
+      sb.style.color = this.notice.isError ? "var(--err)" : "var(--ok)";
+      return;
+    }
+    sb.title = "";
     sb.textContent = busy
       ? this.phase === "connecting"
         ? t("conn.connecting")
@@ -1055,21 +1125,23 @@ class SessionApp {
       : hasError
         ? t("state.error", { e: this.lastError ?? "" })
         : this.connected
-          ? t("state.connectedWith", { label: this.stateLabel ?? "" })
+          ? t("state.connectedWith", { label: this.connText })
           : t("state.disconnected");
     sb.style.color = hasError ? "var(--err)" : "";
   }
 
-  /** 轻提示：发送区 hint + 状态栏短暂红字 */
+  /** 轻提示：发送区 hint；其他页面看不到发送区，改在状态栏显示。4 秒后收起 */
   setHint(msg: string, isError = true) {
     const hint = this.q("#send-hint");
     if (this.hintTimer !== null) window.clearTimeout(this.hintTimer);
+    this.notice = { msg, isError };
     hint.textContent = msg;
     hint.style.color = isError ? "var(--err)" : "var(--ok)";
-    this.q("#sb-state").style.color = isError ? "var(--err)" : "";
+    this.renderStatusBar();
     this.hintTimer = window.setTimeout(() => {
       hint.textContent = "";
-      this.q("#sb-state").style.color = "";
+      this.notice = null;
+      this.renderStatusBar(); // 按此刻的连接状态重画：提示期间状态可能已经变了
     }, 4000);
   }
 
@@ -1080,17 +1152,22 @@ class SessionApp {
       autoscroll: this.q<HTMLInputElement>("#autoscroll"),
       getTsMode: () => this.tsModeDd.value,
     });
-    this.plotPage = new PlotPage(this.q("#plot-holder"), this.q("#plot-controls"), this.q("#plot-chbar"));
+    // 小窗关闭的通知可能丢（主窗口期间重载过）：回到主终端打字时再核对一次
+    this.q("#page-terminal").addEventListener("focusin", (e) => {
+      if ((e.target as HTMLElement).classList.contains("xterm-helper-textarea")) void this.reclaimPty();
+    });
+    this.plotPage = new PlotPage(this.q("#page-plot"), this.api);
+    this.plotPage.onNotice = (msg, isError) => this.setHint(msg, isError);
     this.statsPage = new StatsPage(this.q("#page-stats"));
     this.flashPage = new FlashPage(
       this.q("#page-flash"),
       (cfg) => this.connectRttAfterFlash(cfg),
       () => ({
-        up_channel: Math.max(0, Number((this.q("#rtt-up") as HTMLInputElement).value) || 0),
-        down_channel: Math.max(0, Number((this.q("#rtt-down") as HTMLInputElement).value) || 0),
+        up_channel: clampInput(this.q("#rtt-up"), 0),
+        down_channel: clampInput(this.q("#rtt-down"), 0),
         rtt_address: (() => {
-          const raw = (this.q("#rtt-addr") as HTMLInputElement).value.trim();
-          return raw ? (Number(raw) || null) : null;
+          const a = parseHexAddress((this.q("#rtt-addr") as HTMLInputElement).value);
+          return a.ok ? a.value : null;
         })(),
       }),
       this.api,
@@ -1110,29 +1187,32 @@ class SessionApp {
     });
   }
 
-  /** 控制条悬停劫持：垂直滚轮 → 左右滚动（窄 tile/窄窗口下控制条横滚更顺手） */
+  /** 悬停劫持：垂直滚轮 → 左右滚动（窄 tile/小窗口下控制条、发送动作行横滚，且不显示滚动条） */
   private wireControlScrollHijack() {
-    const controls = this.q<HTMLElement>("#log-controls");
-    if (!controls) return;
-    controls.addEventListener(
-      "wheel",
-      (e: WheelEvent) => {
-        // 仅当控制条确实横向可滚（内容溢出）时劫持，避免干扰其他纵向滚动
-        if (controls.scrollWidth <= controls.clientWidth + 1) return;
-        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // 原生横向滚轮不干预
-        e.preventDefault();
-        controls.scrollLeft += (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) + e.deltaX;
-      },
-      { passive: false },
-    );
+    for (const bar of [this.q<HTMLElement>("#log-controls"), this.q<HTMLElement>(".send-actions")]) {
+      bar?.addEventListener(
+        "wheel",
+        (e: WheelEvent) => {
+          // 仅当确实横向可滚（内容溢出）时劫持，避免干扰其他纵向滚动
+          if (bar.scrollWidth <= bar.clientWidth + 1) return;
+          if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // 原生横向滚轮不干预
+          e.preventDefault();
+          bar.scrollLeft += (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) + e.deltaX;
+        },
+        { passive: false },
+      );
+    }
   }
 
   switchPage(id: PageId) {
+    closeDropdown();
+    this.closeSerialSetup();
     this.currentPage = id;
     for (const p of PAGES) this.q(`#page-${p}`).classList.toggle("hidden", p !== id);
     this.el.querySelectorAll<HTMLButtonElement>("#sidebar button").forEach((b) =>
       b.classList.toggle("active", b.dataset.page === id),
     );
+    this.renderStatusBar();
     if (id === "plot") this.plotPage.onShow(); // 隐藏期间量不到尺寸，显示后按真实容器重建
     if (id === "terminal") this.terminalPage.syncPtySize();
     // 收发页同理：隐藏期间 clientHeight 为 0，贴底算不出目标，scrollTop 又停在旧值 ——
@@ -1168,6 +1248,14 @@ class SessionApp {
     });
   }
 
+  /**
+   * 远端窗口尺寸改回主窗口终端的大小：弹出的终端小窗与主窗口共用一个 pty，后动的一方说了算。
+   * 同会话还有别的终端小窗开着时不动，免得两边来回抢。
+   */
+  async reclaimPty() {
+    if (this.connected && this.isRemoteTerminal() && !(await terminalPopupOpen(this.id))) this.terminalPage.syncPtySize(true);
+  }
+
   /** 标签页被激活（从后台切到前台）：隐藏期尺寸失真，重建图表 */
   onActivated() {
     if (this.currentPage === "plot" || this.currentPage === "stats") this.plotPage.onShow();
@@ -1182,6 +1270,7 @@ class SessionApp {
     this.q<HTMLInputElement>("#hex-display").addEventListener("change", (e) => {
       const on = (e.target as HTMLInputElement).checked;
       this.logViewPage.setHexDisplay(on);
+      if (this.isLogCapturing) void this.api.setLogCaptureHex(on); // 捕获的内容跟随显示
       this.applyHexSplitLock(on);
     });
 
@@ -1190,7 +1279,7 @@ class SessionApp {
       void this.api.clearLog();
     });
 
-    this.q("#save-history-btn").addEventListener("click", () => void this.saveHistory());
+    this.q("#save-history-btn").addEventListener("click", () => void this.saveHistory().catch(this.saveFailed));
 
     this.q("#quick-filter").addEventListener("input", (e) => {
       const v = (e.target as HTMLInputElement).value;
@@ -1200,10 +1289,23 @@ class SessionApp {
 
     this.q("#toggle-multistr").addEventListener("click", () => this.q("#multistr-panel").classList.toggle("hidden"));
     this.q("#ms-close").addEventListener("click", () => this.q("#multistr-panel").classList.add("hidden"));
+    // 小窗口下两块面板浮在同一位置：打开一块就收起另一块。挂在父级上 = 在两个按钮各自的处理之后
+    const asides = { "toggle-multistr": this.q("#multistr-panel"), "toggle-rules": this.q("#rules-panel") };
+    this.q("#log-controls").addEventListener("click", (e) => {
+      const id = (e.target as Element).closest("button")?.id;
+      if ((id !== "toggle-multistr" && id !== "toggle-rules") || !smallWindow()) return;
+      if (!asides[id].classList.contains("hidden")) asides[id === "toggle-rules" ? "toggle-multistr" : "toggle-rules"].classList.add("hidden");
+    });
 
     // ── 查找栏交互 ──
     const findInput = this.q<HTMLInputElement>("#find-input");
-    findInput.addEventListener("input", () => this.applyFind(true));
+    findInput.addEventListener("input", () => {
+      if (this.findInputTimer !== null) window.clearTimeout(this.findInputTimer);
+      this.findInputTimer = null;
+      // 短日志即时出结果；长日志等手停下来再扫
+      if (this.logViewPage.lineCount < 2000) this.applyFind(true);
+      else this.findInputTimer = window.setTimeout(() => this.applyFind(true), 120);
+    });
     findInput.addEventListener("keydown", (e) => {
       // 查找栏内的按键不得穿透到全局快捷键（Ctrl+F/Ctrl+W 等）
       e.stopPropagation();
@@ -1248,6 +1350,8 @@ class SessionApp {
   }
 
   closeFind() {
+    if (this.findInputTimer !== null) window.clearTimeout(this.findInputTimer);
+    this.findInputTimer = null;
     this.findOpen = false;
     this.q("#find-bar").classList.add("hidden");
     this.findQuery = "";
@@ -1265,6 +1369,8 @@ class SessionApp {
 
   /** 执行收发页查找：把检索词交给 LogViewPage 全量重扫 */
   private applyFind(_reset: boolean) {
+    if (this.findInputTimer !== null) window.clearTimeout(this.findInputTimer);
+    this.findInputTimer = null;
     const v = this.q<HTMLInputElement>("#find-input").value;
     this.findQuery = v;
     if (!v.trim()) {
@@ -1274,9 +1380,8 @@ class SessionApp {
       this.updateFindCount(0, 0);
       return;
     }
-    // 收发页：全量重扫 → 命中行集合 → 行高亮 + 分布刻度
+    // 收发页：全量重扫 → 命中行集合 → 行高亮 + 分布刻度（刻度轨的显隐与让位由回调 refreshFindUi 定）
     this.logViewPage.setFind(v);
-    this.q("#log-view-wrap").classList.toggle("has-find", this.currentPage === "logview");
   }
 
   /** 在当前页的命中之间跳转（Enter / Shift+Enter / 上下按钮） */
@@ -1287,6 +1392,7 @@ class SessionApp {
       else this.terminalPage.searchPrev(this.findQuery);
       return;
     }
+    if (this.findInputTimer !== null) this.applyFind(true); // 还在去抖：先按最新的词扫，再跳
     this.logViewPage.findStep(dir);
   }
 
@@ -1325,25 +1431,56 @@ class SessionApp {
           : -1;
     const curRow = curIdx >= 0 ? hits[curIdx] : -1;
     this.updateFindCount(curIdx, hits.length);
-    rail.replaceChildren(
-      ...hits.map((rowIdx) => {
-        const i = document.createElement("i");
-        i.style.top = `${(rowIdx / total) * h}px`;
-        if (rowIdx === curRow) i.className = "cur";
-        return i;
-      }),
-    );
+    // 每个像素行至多一条刻度：命中可达数万行，逐条建元素会卡死整个窗口。当前命中总要画出来
+    const marks: HTMLElement[] = [];
+    let lastPx = -1;
+    for (const rowIdx of hits) {
+      const top = (rowIdx / total) * h;
+      const cur = rowIdx === curRow;
+      if (!cur && Math.floor(top) === lastPx) continue;
+      lastPx = Math.floor(top);
+      const i = document.createElement("i");
+      i.style.top = `${top}px`;
+      if (cur) i.className = "cur";
+      marks.push(i);
+    }
+    rail.replaceChildren(...marks);
   }
 
   applyLogOptions() {
     void this.api
       .setLogOptions({
-        idle_timeout_ms: Number((this.q("#idle-timeout") as HTMLInputElement).value) || 10,
+        idle_timeout_ms: clampInput(this.q("#idle-timeout"), 10),
         timestamp_mode: this.tsModeDd.value,
         encoding: this.encodingDd.value,
         split_mode: this.splitModeDd.value,
       })
       .catch(() => {});
+  }
+
+  /** MCP 改了选项：控件跟着变（代码赋值不触发 change，不会把值又发回去） */
+  applyOptions(o: SessionOptionsDto) {
+    this.q<HTMLInputElement>("#auto-reconnect").checked = o.auto_reconnect;
+    const reformat = this.tsModeDd.value !== o.log.timestamp_mode;
+    this.tsModeDd.setValue(o.log.timestamp_mode);
+    if (reformat) this.logViewPage.setTsMode(); // 与用户自己改时一样，已有的行也换格式
+    this.encodingDd.setValue(o.log.encoding);
+    // HEX 显示期间只能超时分包：AI 选的换行分包先记下，关掉 HEX 后生效。
+    // 传来的是整份选项，「超时分包」多半只是眼下强制的那个，不能当成新的选择
+    const held = this.hexPreSplit !== null && o.log.split_mode !== "timeout";
+    if (held) this.hexPreSplit = o.log.split_mode;
+    this.splitModeDd.setValue(held ? "timeout" : o.log.split_mode);
+    this.q<HTMLInputElement>("#idle-timeout").value = String(o.log.idle_timeout_ms);
+    this.syncIdleTimeout();
+    if (held) this.applyLogOptions();
+    this.showCapturing(o.capturing);
+    markSnapDirty(); // 同上：改的可能是后台标签
+  }
+
+  private showCapturing(on: boolean) {
+    const btn = this.q("#capture-bin-btn");
+    if (btn.classList.toggle("recording", on)) setBtnLabel(btn, t("log.captureBin.stop"));
+    else setBtnLabel(btn, t("log.captureBin"));
   }
 
   /** 分包超时(ms) 仅在「超时分包」时显示；「换行分包」时隐藏 */
@@ -1398,9 +1535,10 @@ class SessionApp {
       e.preventDefault();
       h.setPointerCapture(e.pointerId);
       const startX = e.clientX;
-      const startW = panel.getBoundingClientRect().width;
+      const startW = panel.offsetWidth;
+      const k = panel.getBoundingClientRect().width / startW || 1; // 界面缩放（CSS zoom）
       const move = (ev: PointerEvent) => {
-        const w = Math.round(startW + (startX - ev.clientX));
+        const w = Math.round(startW + (startX - ev.clientX) / k);
         panel.style.width = `${Math.min(760, Math.max(220, w))}px`;
       };
       const up = () => {
@@ -1478,15 +1616,14 @@ class SessionApp {
     const sendRaw = (text: string) =>
       void this.api
         .send({ text, newline: "none", echo: this.localEchoOn() })
-        .catch((e) => {
-          this.q("#send-hint").textContent = t("log.send.error", { e });
-        });
+        .catch((e) => this.setHint(t("log.send.error", { e })));
     const handleDirectKey = (e: KeyboardEvent) => {
       if (!direct.checked) return; // 直通关闭：完全放行，保留浏览器默认行为；常驻挂载不依赖 change 事件
       if (e.ctrlKey || e.metaKey || e.altKey) return; // 保留浏览器快捷键(复制/全选等)
       if (e.key === "Enter") {
         e.preventDefault();
-        sendRaw(this.realNewline() || String.fromCharCode(13, 10));
+        const nl = this.realNewline();
+        sendRaw(nl === "none" ? "\r\n" : nl); // 「无换行」是给整段发送用的；直通里按回车总得发出换行
       } else if (e.key === "Backspace") {
         e.preventDefault();
         sendRaw("\x7f");
@@ -1513,54 +1650,58 @@ class SessionApp {
       const file = input.files?.[0];
       if (!file) return;
       const fileBtn = this.q<HTMLButtonElement>("#file-btn");
-      const bytes = new Uint8Array(await file.arrayBuffer());
       const CHUNK = 512;
       const baud = Math.max(1, Number(this.baudDd.value) || 115200);
-      const t0 = performance.now();
       let sentBytes = 0;
-      const totalChunks = Math.ceil(bytes.length / CHUNK);
       fileBtn.disabled = true;
       try {
+        const bytes = new Uint8Array(await file.arrayBuffer()); // 文件选好后被删 / 无权限时会抛
+        const t0 = performance.now();
+        const totalChunks = Math.ceil(bytes.length / CHUNK);
         for (let i = 0; i < totalChunks; i++) {
           const chunk = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
           const hex = [...chunk].map((b) => b.toString(16).padStart(2, "0")).join("");
           await this.api.send({ hex, newline: "none" });
           sentBytes += chunk.length;
-          fileBtn.textContent = t("log.file.progress", { pct: Math.min(99, Math.round((sentBytes / bytes.length) * 100)) });
+          setBtnLabel(fileBtn, t("log.file.progress", { pct: Math.min(99, Math.round((sentBytes / bytes.length) * 100)) }));
           const dueMs = ((sentBytes * 10) / baud) * 1000;
           const wait = dueMs - (performance.now() - t0);
           if (wait > 0) await new Promise((r) => setTimeout(r, Math.ceil(wait)));
         }
-        const hint = this.q("#send-hint");
-        hint.textContent = t("log.file.done", { name: file.name, size: bytes.length });
-        setTimeout(() => (hint.textContent = ""), 3000);
+        this.setHint(t("log.file.done", { name: file.name, size: bytes.length }), false);
       } catch (err) {
         this.setHint(t("log.file.error", { e: err }));
       } finally {
-        fileBtn.textContent = t("log.file");
+        setBtnLabel(fileBtn, t("log.file"));
         fileBtn.disabled = false;
         input.value = "";
       }
     });
 
     // 接收捕获（二进制 + 日志两个独立功能）
-    this.q("#capture-bin-btn").addEventListener("click", () => void this.toggleBinaryCapture());
-    this.q("#capture-log-btn").addEventListener("click", () => this.toggleLogCapture());
+    this.q("#capture-bin-btn").addEventListener("click", () =>
+      // 保存失败时捕获仍在，按钮保持「停止并保存」，可换个位置再存
+      void this.toggleBinaryCapture().catch((e) => this.setHint(t("log.captureBin.error", { e }))),
+    );
+    this.q("#capture-log-btn").addEventListener("click", () => void this.toggleLogCapture().catch(this.saveFailed));
   }
 
   /** 定时发送：按当前开关/间隔启动、停止或重启。开关切换与间隔值变更都会调用，
       间隔值改完立即生效（重启间隔），无需再开关一次。 */
   private applyTimer() {
-    const input = this.q<HTMLInputElement>("#timer-ms");
-    const raw = Number(input.value);
-    const ms = Math.max(10, raw || 1000);
-    if (String(ms) !== input.value) input.value = String(ms); // 归一化显示（min 10）
+    const ms = clampInput(this.q("#timer-ms"), 1000);
     if (this.timerHandle !== null) {
       window.clearInterval(this.timerHandle);
       this.timerHandle = null;
     }
     if (this.q<HTMLInputElement>("#timer-send").checked) {
-      this.timerHandle = window.setInterval(() => void this.doSend(), ms);
+      // 链路比定时慢时跳过这一拍，不能越积越多：否则取消定时后还会继续发很久
+      let sending = false;
+      this.timerHandle = window.setInterval(() => {
+        if (sending) return;
+        sending = true;
+        void this.doSend().finally(() => (sending = false));
+      }, ms);
     }
   }
 
@@ -1579,9 +1720,7 @@ class SessionApp {
         this.historyIdx = -1;
       }
     } catch (e) {
-      const hint = this.q("#send-hint");
-      hint.textContent = t("log.send.error", { e });
-      setTimeout(() => (hint.textContent = ""), 3000);
+      this.setHint(t("log.send.error", { e }));
     }
   }
 
@@ -1634,7 +1773,8 @@ class SessionApp {
     }
     if (kind === "winusb" || kind === "hid") {
       const key = (kind === "winusb" ? this.usbDeviceDd.value : this.hidDeviceDd.value).trim();
-      return key ? `${kind.toUpperCase()}_${key.split(":").slice(0, 2).join(":")}` : kind.toUpperCase();
+      const { vid, pid } = parseDeviceKey(key);
+      return key ? `${kind.toUpperCase()}_${hex4(vid)}:${hex4(pid)}` : kind.toUpperCase();
     }
     const host = this.tcpHostDd.value.trim();
     const port = this.q<HTMLInputElement>("#tcp-port").value.trim();
@@ -1642,13 +1782,14 @@ class SessionApp {
     return host ? `${tag}_${host}${port ? `_${port}` : ""}` : tag;
   }
 
+  /** 保存 / 捕获失败（目录不可写、磁盘满等） */
+  saveFailed = (e: unknown) => this.setHint(t("log.save.fail", { e }));
+
   private async toggleBinaryCapture() {
-    const btn = this.q("#capture-bin-btn");
-    const [capturing] = await this.api.captureState();
+    const [capturing, , lost] = await this.api.captureState();
     if (!capturing) {
       await this.api.startCapture();
-      btn.textContent = t("log.captureBin.stop");
-      btn.classList.add("recording");
+      this.showCapturing(true);
       return;
     }
     // 停止并保存：默认文件名 = 连接标识 + 开始时间(到ms)，防止重名
@@ -1658,17 +1799,17 @@ class SessionApp {
     const path = await pickSavePath(defaultName);
     if (path) {
       const n = await this.api.saveCapture(path as string);
-      this.setHint(t("log.captureBin.savedPath", { size: n, path }), false);
+      if (lost) this.setHint(t("log.captureBin.lost", { size: n, lost }));
+      else this.setHint(t("log.captureBin.savedPath", { size: n, path }), false);
     } else if (IS_TAURI) {
-      await this.api.cancelCapture();
-      this.setHint(t("log.captureBin.cancelled"), false);
+      // 只是没选位置：继续捕获，再点一次即可保存。放弃另走 discardCapture
+      return this.setHint(t("log.captureBin.kept"));
     } else {
       // 浏览器演示模式：mock 直接触发下载
       const n = await this.api.saveCapture(defaultName);
       this.setHint(t("log.captureBin.saved", { size: n }), false);
     }
-    btn.textContent = t("log.captureBin");
-    btn.classList.remove("recording");
+    this.showCapturing(false);
   }
 
   /** 保存当前收发窗口的历史快照：直接导出 LogViewPage 已渲染语义的内容。 */
@@ -1679,77 +1820,80 @@ class SessionApp {
       return;
     }
 
+    const cut = this.logViewPage.cutText;
+    const done = (msg: string) => this.setHint(cut ? `${msg} · ${cut}` : msg, false);
     const stem = captureStem(this.captureBaseName(""), this.captureDeviceToken(), Date.now());
     const defaultName = `${stem}_history.log`;
     const path = await pickSavePath(defaultName);
     if (path) {
       const n = await saveTextFile(path, content);
-      this.setHint(t("log.saveHistory.savedPath", { size: n, path }), false);
+      done(t("log.saveHistory.savedPath", { size: n, path }));
     } else if (IS_TAURI) {
       this.setHint(t("log.saveHistory.cancelled"), false);
     } else {
       downloadTextFile(defaultName, content);
-      this.setHint(t("log.saveHistory.saved", { size: content.length }), false);
+      done(t("log.saveHistory.saved", { size: content.length }));
     }
   }
 
-  /** 日志捕获切换：进行中累计文本行，停止后保存为可读文本 */
-  private toggleLogCapture() {
-    const btn = this.q("#capture-log-btn");
-    if (!this.logCapture) {
+  /** 日志捕获切换：引擎边收边写临时文件，停止时保存为可读文本 */
+  private async toggleLogCapture() {
+    if (this.savingLog) return; // 正在开始，或保存对话框还开着
+    this.savingLog = true;
+    try {
+      if (this.logCaptureStart) return await this.saveLogCapture(this.logCaptureStart);
       const fmt = resolveLogFmt(currentSettings.captureLogFormat, this.tsModeDd.value);
-      this.logCapture = new LogCapture(fmt);
-      btn.textContent = t("log.captureLog.stop");
-      btn.classList.add("recording");
-      this.updateLogCaptureBadge();
-      return;
+      const [running] = await this.api.logCaptureState(); // 页面重新加载过：接着用引擎里那一份
+      if (!running) await this.api.startLogCapture(fmt, this.logViewPage.hexView);
+      this.logCaptureStart = Date.now();
+      this.showLogCapturing(true);
+    } finally {
+      this.savingLog = false;
     }
-    const content = this.logCapture.content();
-    const startMs = this.logCapture.startMs;
-    const stem = captureStem(this.captureBaseName(""), this.captureDeviceToken(), startMs);
-    this.logCapture = null;
-    btn.textContent = t("log.captureLog");
-    btn.classList.remove("recording");
-    void this.saveLogCapture(`${stem}.log`, content);
   }
 
-  private async saveLogCapture(defaultName: string, content: string) {
+  /** 没选位置或写盘失败都保持捕获：内容还在，再点一次即可。放弃另走 discardCapture */
+  private async saveLogCapture(startMs: number) {
+    const defaultName = `${captureStem(this.captureBaseName(""), this.captureDeviceToken(), startMs)}.log`;
     const path = await pickSavePath(defaultName);
-    if (path) {
-      const n = await saveTextFile(path, content);
-      this.setHint(t("log.captureLog.savedPath", { size: n, path }), false);
-    } else if (IS_TAURI) {
-      this.setHint(t("log.captureLog.cancelled"), false);
-    } else {
-      downloadTextFile(defaultName, content);
-      this.setHint(t("log.captureLog.saved", { size: content.length }), false);
-    }
+    if (!path && IS_TAURI) return this.setHint(t("log.captureLog.kept"));
+    const [, , lost] = await this.api.logCaptureState();
+    const size = await this.api.saveLogCapture(path ?? defaultName);
+    if (lost) this.setHint(t("log.captureLog.lost", { size, lost }));
+    else this.setHint(path ? t("log.captureLog.savedPath", { size, path }) : t("log.captureLog.saved", { size }), false);
+    this.showLogCapturing(false);
   }
 
-  /** 每批 entries 进入时喂给日志捕获累计器 */
-  feedLogCapture(batch: EntriesBatch) {
-    const lc = this.logCapture;
-    if (!lc) return;
-    // 跟随当前 HEX 显示模式：HEX 下捕获原始字节十六进制（raw_hex），否则解码文本
-    lc.hex = this.logViewPage.hexView;
-    lc.feed(batch);
-    this.updateLogCaptureBadge();
+  private showLogCapturing(on: boolean) {
+    const btn = this.q("#capture-log-btn");
+    btn.classList.toggle("recording", on);
+    setBtnLabel(btn, t(on ? "log.captureLog.stop" : "log.captureLog"));
+    if (!on) this.logCaptureStart = null;
+  }
+
+  /** 放弃进行中的捕获，不保存（捕获按钮的右键菜单） */
+  async discardCapture(bin: boolean) {
+    if (bin) {
+      await this.api.cancelCapture();
+      this.showCapturing(false);
+    } else {
+      await this.api.cancelLogCapture();
+      this.showLogCapturing(false);
+    }
+    this.setHint(t(bin ? "log.captureBin.cancelled" : "log.captureLog.cancelled"), false);
   }
 
   /** 二进制捕获徽标（轮询刷新活动标签） */
   updateCaptureBadge(size: number) {
     const btn = this.q("#capture-bin-btn");
     if (btn.classList.contains("recording")) {
-      btn.textContent = t("log.captureBin.stopsize", { size: (size / 1024).toFixed(1) });
+      setBtnLabel(btn, t("log.captureBin.stopsize", { size: (size / 1024).toFixed(1) }));
     }
   }
 
   /** 日志捕获徽标（行数） */
-  updateLogCaptureBadge() {
-    const btn = this.q("#capture-log-btn");
-    if (btn.classList.contains("recording") && this.logCapture) {
-      btn.textContent = t("log.captureLog.stopsize", { size: this.logCapture.count });
-    }
+  updateLogCaptureBadge(lines: number) {
+    if (this.isLogCapturing) setBtnLabel(this.q("#capture-log-btn"), t("log.captureLog.stopsize", { size: lines }));
   }
 
   // ── 多字符串面板 ──
@@ -1768,25 +1912,36 @@ class SessionApp {
     });
     this.q("#ms-loop").addEventListener("change", (e) => {
       const on = (e.target as HTMLInputElement).checked;
-      if (this.msLoopTimer !== null) {
-        window.clearTimeout(this.msLoopTimer);
-        this.msLoopTimer = null;
-      }
-      if (on) {
-        const loopOnce = async () => {
-          for (const row of this.msRows.filter((r) => r.enabled && r.content)) {
-            if (!this.q<HTMLInputElement>("#ms-loop").checked) return;
-            await this.sendMsRow(row);
-            this.q("#ms-status").textContent = t("multistr.sent", { content: row.content.slice(0, 24) });
-            await new Promise((r) => setTimeout(r, Math.max(10, row.delayMs)));
-          }
-          if (this.q<HTMLInputElement>("#ms-loop").checked) this.msLoopTimer = window.setTimeout(loopOnce, 50);
-        };
-        void loopOnce();
-      } else {
-        this.q("#ms-status").textContent = "";
-      }
+      const run = ++this.msLoopRun;
+      if (on) void this.runMsLoop(run);
+      else this.q("#ms-status").textContent = "";
     });
+  }
+
+  /** 循环发送。编号变了（取消、重新勾选、关闭标签页）就退出，因此任何时候至多一条循环在跑 */
+  private async runMsLoop(run: number) {
+    const status = this.q("#ms-status");
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // 已提示过失败的行：断线期间每轮都会失败，只在第一次说；发成功后再失败才重新提示
+    const failed = new Set<MsRow>();
+    while (run === this.msLoopRun) {
+      for (const row of this.msRows.filter((r) => r.enabled && r.content)) {
+        let error: unknown = null;
+        await this.sendMsRow(row).catch((e) => (error = e));
+        if (run !== this.msLoopRun) return;
+        if (error === null) {
+          failed.delete(row);
+          status.textContent = t("multistr.sent", { content: row.content.slice(0, 24) });
+        } else {
+          status.textContent = "";
+          if (!failed.has(row)) this.setHint(t("log.send.error", { e: error }));
+          failed.add(row);
+        }
+        await sleep(Math.max(10, row.delayMs)); // 失败也照常等待：重连后自动接着发，与定时发送一致
+        if (run !== this.msLoopRun) return;
+      }
+      await sleep(50);
+    }
   }
 
   /** 多字符串行变更 → 随标签快照持久化（轮询比对落盘） */
@@ -1828,16 +1983,20 @@ class SessionApp {
         delay.className = "ms-delay";
         delay.value = String(row.delayMs);
         delay.min = "10";
+        delay.max = "86400000";
         delay.title = t("multistr.delay.title");
         delay.addEventListener("change", () => {
-          row.delayMs = Number(delay.value) || 0;
+          row.delayMs = clampInput(delay, 1000);
           this.persistMs();
         });
         const sendOne = document.createElement("button");
         sendOne.textContent = t("multistr.send");
-        sendOne.addEventListener("click", () => void this.sendMsRow(row));
+        sendOne.addEventListener("click", () =>
+          void this.sendMsRow(row).catch((e) => this.setHint(t("log.send.error", { e }))),
+        );
         const del = document.createElement("button");
-        del.textContent = "✕";
+        del.className = "icon-btn close";
+        del.append(iconEl("close"));
         del.title = t("common.deleteRow");
         del.addEventListener("click", () => {
           this.msRows.splice(idx, 1);
@@ -1858,172 +2017,6 @@ class SessionApp {
     }
   }
 
-  // ── 绘图页配置 ──
-  private wirePlotControls() {
-    this.plotFmtDd = createDropdown({
-      items: [
-        { value: "ascii_delimited", label: t("plot.fmt.ascii") },
-        { value: "simple_binary", label: t("plot.fmt.binary") },
-        { value: "custom_frame", label: t("plot.fmt.frame") },
-      ],
-      value: "ascii_delimited",
-      onChange: () => this.applyPlotFmtControls(),
-    });
-    this.q("#plot-fmt-dd").replaceWith(this.plotFmtDd.el);
-
-    const mkin = (id: string, items: string[], initial: string, onChange?: (v: string) => void): DropdownHandle => {
-      const dd = createDropdown({ items: items.map((v) => ({ value: v, label: v })), value: initial, onChange });
-      this.q(`#${id}-dd`).replaceWith(dd.el);
-      return dd;
-    };
-    this.plotDtypeDd = mkin(
-      "plot-dtype",
-      ["uint8", "int8", "uint16", "int16", "uint32", "int32", "float32", "float64"],
-      "int16",
-    );
-    this.plotEndianDd = createDropdown({
-      items: [
-        { value: "little", label: t("plot.endian.little") },
-        { value: "big", label: t("plot.endian.big") },
-      ],
-      value: "little",
-    });
-    this.q("#plot-endian-dd").replaceWith(this.plotEndianDd.el);
-
-    this.plotASplitDd = createDropdown({
-      items: [
-        { value: "channel", label: t("plot.asplit.channel") },
-        { value: "package", label: t("plot.asplit.package") },
-      ],
-      value: "channel",
-    });
-    this.q("#plot-asplit-dd").replaceWith(this.plotASplitDd.el);
-
-    this.plotFrameLenDd = createDropdown({
-      items: [
-        { value: "fixed", label: t("plot.frameLen.fixed") },
-        { value: "payload", label: t("plot.frameLen.payload") },
-      ],
-      value: "fixed",
-      onChange: () => {
-        this.q("#plot-framelen-fixed").classList.toggle("hidden", this.plotFrameLenDd.value !== "fixed");
-      },
-    });
-    this.q("#plot-framelen-dd").replaceWith(this.plotFrameLenDd.el);
-    this.applyPlotFmtControls();
-
-    this.plotViewDd = createDropdown({
-      items: [
-        { value: "waveform", label: t("plot.view.waveform") },
-        { value: "bars", label: t("plot.view.bars") },
-        { value: "both", label: t("plot.view.both") },
-      ],
-      value: "waveform",
-      onChange: (v) => this.plotPage.setViewMode(v as ViewMode),
-    });
-    this.q("#plot-view-dd").replaceWith(this.plotViewDd.el);
-
-    this.plotLayoutDd = createDropdown({
-      items: [
-        { value: "subplots", label: t("plot.layout.subplots") },
-        { value: "overlay", label: t("plot.layout.overlay") },
-      ],
-      value: "subplots",
-      onChange: (v) => this.plotPage.setLayout(v as PlotLayout),
-    });
-    this.q("#plot-layout-dd").replaceWith(this.plotLayoutDd.el);
-
-    this.plotYRangeDd = createDropdown({
-      items: [
-        { value: "auto", label: t("plot.yrange.auto") },
-        { value: "s8", label: "int8: -128~127" },
-        { value: "u8", label: "uint8: 0~255" },
-        { value: "s16", label: "int16: ±32768" },
-        { value: "u16", label: "uint16: 0~65535" },
-        { value: "s32", label: "int32: ±2³¹" },
-        { value: "u32", label: "uint32: 0~2³²" },
-        { value: "pm1", label: "-1 ~ 1" },
-        { value: "pm100", label: "-100 ~ 100" },
-        { value: "pm1000", label: "-1000 ~ 1000" },
-        { value: "custom", label: t("plot.yrange.custom") },
-      ],
-      value: "auto",
-      onChange: (v) => this.applyYRangeSelection(v),
-    });
-    this.q("#plot-yrange-dd").replaceWith(this.plotYRangeDd.el);
-
-    this.q("#plot-ymin").addEventListener("change", () => this.applyCustomYRange());
-    this.q("#plot-ymax").addEventListener("change", () => this.applyCustomYRange());
-
-    this.q("#plot-buffer").addEventListener("change", (e) => {
-      const cap = Number((e.target as HTMLInputElement).value) || 10000;
-      void this.api.setPlotBuffer(cap);
-    });
-
-    this.q("#plot-apply").addEventListener("click", () => {
-      void this.api.setPlotFormat(this.buildPlotFormat());
-    });
-  }
-
-  private applyPlotFmtControls() {
-    const fmt = this.plotFmtDd.value;
-    const binLike = fmt === "simple_binary" || fmt === "custom_frame";
-    this.q("#plot-ch-ctl").classList.toggle("hidden", !binLike);
-    this.q("#plot-ascii-ctl").classList.toggle("hidden", fmt !== "ascii_delimited");
-    this.q("#plot-custom-ctl").classList.toggle("hidden", fmt !== "custom_frame");
-  }
-
-  private applyYRangeSelection(v: string) {
-    const customCtl = this.q("#plot-ycustom-ctl");
-    if (v === "custom") {
-      customCtl.classList.remove("hidden");
-      this.applyCustomYRange();
-    } else {
-      customCtl.classList.add("hidden");
-      if (Y_PRESETS[v] !== undefined) this.plotPage.setYRange(v);
-    }
-  }
-
-  private applyCustomYRange() {
-    const lo = Number((this.q("#plot-ymin") as HTMLInputElement).value);
-    const hi = Number((this.q("#plot-ymax") as HTMLInputElement).value);
-    if (Number.isFinite(lo) && Number.isFinite(hi)) this.plotPage.setYRangeCustom(lo, hi);
-  }
-
-  /** 从绘图控件读取当前格式配置（应用按钮 / 连接时自动下发共用） */
-  buildPlotFormat(): DataFormat {
-    const channels = Math.max(1, Number((this.q("#plot-channels") as HTMLInputElement).value) || 1);
-    if (this.plotFmtDd.value === "simple_binary") {
-      return {
-        type: "simple_binary",
-        channel_count: channels,
-        dtype: this.plotDtypeDd.value as DType,
-        byte_order: this.plotEndianDd.value as "little" | "big",
-      };
-    }
-    if (this.plotFmtDd.value === "custom_frame") {
-      return {
-        type: "custom_frame",
-        frame_header: (this.q("#plot-frame-header") as HTMLInputElement).value.trim(),
-        frame_length:
-          this.plotFrameLenDd.value === "fixed"
-            ? Math.max(1, Number((this.q("#plot-frame-size") as HTMLInputElement).value) || 1)
-            : null,
-        dtype: this.plotDtypeDd.value as DType,
-        byte_order: this.plotEndianDd.value as "little" | "big",
-        checksum: (this.q("#plot-checksum") as HTMLInputElement).checked ? "checksum" : "none",
-        channel_count: channels,
-      };
-    }
-    // ASCII：channel_count 传 0 → 引擎按首行数据自动探测列数
-    return {
-      type: "ascii_delimited",
-      delimiter: (this.q("#plot-delimiter") as HTMLInputElement).value || ",",
-      split: this.plotASplitDd.value as "channel" | "package",
-      channel_count: 0,
-    };
-  }
-
   // ════════ 快照：随标签持久化 / 复制标签页共用 ════════
   snapshot(): Record<string, string> {
     const r: Record<string, string> = {};
@@ -2036,6 +2029,7 @@ class SessionApp {
     r["conn.flowctl"] = this.flowctlDd.value;
     r["conn.tcphost"] = this.tcpHostDd.value;
     r["conn.tcpport"] = (this.q("#tcp-port") as HTMLInputElement).value;
+    r["conn.tcpport.user"] = this.portByUser ? "1" : "";
     r["conn.sshuser"] = (this.q("#ssh-user") as HTMLInputElement).value;
     r["conn.sshpass"] = (this.q("#ssh-pass") as HTMLInputElement).value;
     r["conn.probe"] = this.probeDd.value;
@@ -2053,7 +2047,7 @@ class SessionApp {
     r["conn.rts"] = this.rtsOn ? "1" : "";
     r["tsmode"] = this.tsModeDd.value;
     r["encoding"] = this.encodingDd.value;
-    r["splitmode"] = this.splitModeDd.value;
+    r["splitmode"] = this.hexPreSplit ?? this.splitModeDd.value; // HEX 显示强制的「超时分包」不算用户的选择
     r["localecho"] = this.q<HTMLInputElement>("#local-echo").checked ? "1" : "";
     r["idletimeout"] = (this.q("#idle-timeout") as HTMLInputElement).value;
     r["hexdisp"] = this.q<HTMLInputElement>("#hex-display").checked ? "1" : "";
@@ -2062,24 +2056,8 @@ class SessionApp {
     r["sendmode"] = this.sendModeDd.value;
     r["newline"] = this.newlineDd.value;
     r["timerms"] = (this.q("#timer-ms") as HTMLInputElement).value;
-    r["timeron"] = this.q<HTMLInputElement>("#timer-send").checked ? "1" : "";
     r["direct"] = this.q<HTMLInputElement>("#direct-input").checked ? "1" : "";
-    r["plot.fmt"] = this.plotFmtDd.value;
-    r["plot.channels"] = (this.q("#plot-channels") as HTMLInputElement).value;
-    r["plot.dtype"] = this.plotDtypeDd.value;
-    r["plot.endian"] = this.plotEndianDd.value;
-    r["plot.delimiter"] = (this.q("#plot-delimiter") as HTMLInputElement).value;
-    r["plot.asplit"] = this.plotASplitDd.value;
-    r["plot.frameheader"] = (this.q("#plot-frame-header") as HTMLInputElement).value;
-    r["plot.framelenmode"] = this.plotFrameLenDd.value;
-    r["plot.framesize"] = (this.q("#plot-frame-size") as HTMLInputElement).value;
-    r["plot.checksum"] = (this.q("#plot-checksum") as HTMLInputElement).checked ? "1" : "";
-    r["plot.view"] = this.plotViewDd.value;
-    r["plot.layout"] = this.plotLayoutDd.value;
-    r["plot.yrange"] = this.plotYRangeDd.value;
-    r["plot.ymin"] = (this.q("#plot-ymin") as HTMLInputElement).value;
-    r["plot.ymax"] = (this.q("#plot-ymax") as HTMLInputElement).value;
-    r["plot.buffer"] = (this.q("#plot-buffer") as HTMLInputElement).value;
+    Object.assign(r, this.plotControls.snapshot());
     r["rulesjson"] = JSON.stringify(this.rulesPanel.snapshot());
     r["msjson"] = JSON.stringify(this.msRows);
     r["protjson"] = JSON.stringify(this.protocolPage.snapshot());
@@ -2087,7 +2065,7 @@ class SessionApp {
     return r;
   }
 
-  /** 恢复快照：只填控件，不自动连接、不自动启动定时/循环发送 */
+  /** 恢复快照：只填控件，不自动连接；定时发送的开关不存也不恢复，重启后绝不自己开始发 */
   private applySnapshot(r: Record<string, string>) {
     const g = (k: string) => r[k] ?? "";
     if (g("conn.kind")) {
@@ -2095,42 +2073,41 @@ class SessionApp {
       this.connTypeDd.setValue(this.connKind);
       this.syncConnTypeUI();
     }
-    if (g("conn.port")) {
-      this.pendingPort = g("conn.port");
-      this.portDd.setValue(g("conn.port"));
-    }
+    if (g("conn.port")) this.portDd.setValue(g("conn.port"));
     if (g("conn.baud")) this.baudDd.setValue(g("conn.baud"));
     if (g("conn.parity")) this.parityDd.setValue(g("conn.parity"));
     if (g("conn.databits")) this.databitsDd.setValue(g("conn.databits"));
     if (g("conn.stopbits")) this.stopbitsDd.setValue(g("conn.stopbits"));
     if (g("conn.flowctl")) this.flowctlDd.setValue(g("conn.flowctl"));
     if (g("conn.tcphost")) this.tcpHostDd.setValue(g("conn.tcphost"));
-    if (g("conn.tcpport")) (this.q("#tcp-port") as HTMLInputElement).value = g("conn.tcpport");
+    if (g("conn.tcpport")) {
+      (this.q("#tcp-port") as HTMLInputElement).value = g("conn.tcpport");
+      this.portByUser = isUserPort(g("conn.tcpport"), this.connKind, r["conn.tcpport.user"]);
+    }
     if (g("conn.sshuser")) (this.q("#ssh-user") as HTMLInputElement).value = g("conn.sshuser");
     if (g("conn.sshpass")) (this.q("#ssh-pass") as HTMLInputElement).value = g("conn.sshpass");
-    if (g("conn.probe")) {
-      this.pendingProbe = g("conn.probe");
-      this.probeDd.setValue(g("conn.probe"));
-    }
+    if (g("conn.probe")) this.probeDd.setValue(g("conn.probe"));
     if (g("conn.chip")) this.chipDd.setValue(g("conn.chip"));
     if (g("conn.rttup")) (this.q("#rtt-up") as HTMLInputElement).value = g("conn.rttup");
     if (g("conn.rttdown")) (this.q("#rtt-down") as HTMLInputElement).value = g("conn.rttdown");
     if (g("conn.rttaddr")) (this.q("#rtt-addr") as HTMLInputElement).value = g("conn.rttaddr");
-    if (g("conn.usbdev")) {
-      this.pendingUsb = g("conn.usbdev");
-      this.usbDeviceDd.setValue(g("conn.usbdev"));
+    if (g("conn.usbdev")) this.usbDeviceDd.setValue(g("conn.usbdev"));
+    if (g("conn.usbiface")) {
+      this.usbIfaceDd.setValue(g("conn.usbiface"));
+      this.setUsbIfaceItems();
     }
-    if (g("conn.usbiface")) this.pendingUsbIface = g("conn.usbiface");
-    if (g("conn.hiddev")) {
-      this.pendingHid = g("conn.hiddev");
-      this.hidDeviceDd.setValue(g("conn.hiddev"));
-    }
+    if (g("conn.hiddev")) this.hidDeviceDd.setValue(g("conn.hiddev"));
     if (g("conn.hidreportid")) (this.q("#hid-report-id") as HTMLInputElement).value = g("conn.hidreportid");
-    if (g("conn.hidstrip")) this.q<HTMLInputElement>("#hid-strip").checked = true;
-    // setValue 不触发 onChange：恢复 winusb/hid 类型时显式拉取设备列表并回填
+    // 这两项默认勾选：快照里有记录就照它来，取消勾选也要能恢复
+    const restoreChk = (key: string, sel: string) => {
+      if (r[key] !== undefined) this.q<HTMLInputElement>(sel).checked = !!r[key];
+    };
+    restoreChk("conn.hidstrip", "#hid-strip");
+    // setValue 不触发 onChange：恢复这几种类型时显式拉取设备列表
+    if (this.connKind === "rtt") void this.refreshProbes();
     if (this.connKind === "winusb") void this.refreshUsbDevices();
     if (this.connKind === "hid") void this.refreshHidDevices();
-    if (g("conn.autoreconn")) this.q<HTMLInputElement>("#auto-reconnect").checked = true;
+    restoreChk("conn.autoreconn", "#auto-reconnect");
     if (g("conn.dtr")) {
       this.dtrOn = true;
       this.q<HTMLInputElement>("#dtr-chk").checked = true;
@@ -2161,39 +2138,8 @@ class SessionApp {
     if (g("sendmode")) this.sendModeDd.setValue(g("sendmode"));
     if (g("newline")) this.newlineDd.setValue(g("newline"));
     if (g("timerms")) (this.q("#timer-ms") as HTMLInputElement).value = g("timerms");
-    if (g("timeron")) this.q<HTMLInputElement>("#timer-send").checked = true; // 仅恢复勾选态，不自动启动
     if (g("direct")) this.q<HTMLInputElement>("#direct-input").checked = true; // 直通仅恢复勾选态；keydown 常驻，点击即生效
-    if (g("plot.fmt")) {
-      this.plotFmtDd.setValue(g("plot.fmt"));
-      this.applyPlotFmtControls();
-    }
-    if (g("plot.channels")) (this.q("#plot-channels") as HTMLInputElement).value = g("plot.channels");
-    if (g("plot.dtype")) this.plotDtypeDd.setValue(g("plot.dtype"));
-    if (g("plot.endian")) this.plotEndianDd.setValue(g("plot.endian"));
-    if (g("plot.delimiter")) (this.q("#plot-delimiter") as HTMLInputElement).value = g("plot.delimiter");
-    if (g("plot.asplit")) this.plotASplitDd.setValue(g("plot.asplit"));
-    if (g("plot.frameheader")) (this.q("#plot-frame-header") as HTMLInputElement).value = g("plot.frameheader");
-    if (g("plot.framelenmode")) {
-      this.plotFrameLenDd.setValue(g("plot.framelenmode"));
-      this.q("#plot-framelen-fixed").classList.toggle("hidden", this.plotFrameLenDd.value !== "fixed");
-    }
-    if (g("plot.framesize")) (this.q("#plot-frame-size") as HTMLInputElement).value = g("plot.framesize");
-    if (g("plot.checksum")) (this.q("#plot-checksum") as HTMLInputElement).checked = true;
-    if (g("plot.view")) {
-      this.plotViewDd.setValue(g("plot.view"));
-      this.plotPage.setViewMode(g("plot.view") as ViewMode);
-    }
-    if (g("plot.layout")) {
-      this.plotLayoutDd.setValue(g("plot.layout"));
-      this.plotPage.setLayout(g("plot.layout") as PlotLayout);
-    }
-    if (g("plot.yrange")) {
-      this.plotYRangeDd.setValue(g("plot.yrange"));
-      this.applyYRangeSelection(g("plot.yrange"));
-    }
-    if (g("plot.ymin")) (this.q("#plot-ymin") as HTMLInputElement).value = g("plot.ymin");
-    if (g("plot.ymax")) (this.q("#plot-ymax") as HTMLInputElement).value = g("plot.ymax");
-    if (g("plot.buffer")) (this.q("#plot-buffer") as HTMLInputElement).value = g("plot.buffer");
+    this.plotControls.restore(r);
     if (g("protjson")) {
       try {
         this.protocolPage.applySnapshot(JSON.parse(g("protjson")) as Record<string, string>);
@@ -2209,12 +2155,20 @@ class SessionApp {
       }
     }
     this.applyLogOptions();
+    // 后端默认开；不告诉它的话，AI 先连上时仍会重连，还会把这个勾选改回去
+    void this.api.setAutoReconnect(this.q<HTMLInputElement>("#auto-reconnect").checked);
   }
 
   /** 销毁：停定时器 + 摘 DOM；后端会话由 closeSession 回收 */
   destroy() {
     if (this.timerHandle !== null) window.clearInterval(this.timerHandle);
-    if (this.msLoopTimer !== null) window.clearTimeout(this.msLoopTimer);
+    for (const h of [this.hintTimer, this.quickFilterTimer, this.findInputTimer]) if (h !== null) window.clearTimeout(h);
+    this.msLoopRun++; // 让循环发送退出
+    this.linkTurn++; // 还在排队的连接作罢
+    this.plotPage.destroy();
+    this.terminalPage.dispose();
+    this.logViewPage.dispose();
+    this.flashPage.dispose();
     this.el.remove();
   }
 
@@ -2223,8 +2177,7 @@ class SessionApp {
     (this.q("#set-log-size") as HTMLInputElement).value = String(st.logSize);
     (this.q("#set-log-family") as HTMLSelectElement).value = st.logFamily;
     (this.q("#set-term-size") as HTMLInputElement).value = String(st.termSize);
-    const themeSel = this.q<HTMLSelectElement>("#set-theme");
-    if (themeSel) themeSel.value = st.theme;
+    markTheme(this.q("#set-theme"), st.theme);
     const chartStyleSel = this.q<HTMLSelectElement>("#set-chart-style");
     if (chartStyleSel) chartStyleSel.value = st.chartStyle;
     const rememberWinInput = this.q<HTMLInputElement>("#set-remember-window");
@@ -2343,15 +2296,16 @@ class SessionApp {
     const logSizeInput = this.q<HTMLInputElement>("#set-log-size");
     const logFamilySel = this.q<HTMLSelectElement>("#set-log-family");
     const termSizeInput = this.q<HTMLInputElement>("#set-term-size");
-    const themeSel = this.q<HTMLSelectElement>("#set-theme");
     logSizeInput.addEventListener("change", () =>
-      saveSettings({ ...currentSettings, logSize: Number(logSizeInput.value) || DEFAULT_SETTINGS.logSize }),
+      saveSettings({ ...currentSettings, logSize: clampInput(logSizeInput, DEFAULT_SETTINGS.logSize, false) }),
     );
     logFamilySel.addEventListener("change", () => saveSettings({ ...currentSettings, logFamily: logFamilySel.value }));
     termSizeInput.addEventListener("change", () =>
-      saveSettings({ ...currentSettings, termSize: Number(termSizeInput.value) || DEFAULT_SETTINGS.termSize }),
+      saveSettings({ ...currentSettings, termSize: clampInput(termSizeInput, DEFAULT_SETTINGS.termSize) }),
     );
-    themeSel.addEventListener("change", () => saveSettings({ ...currentSettings, theme: themeSel.value }));
+    const themeGrid = this.q("#set-theme");
+    themeGrid.setAttribute("aria-label", t("settings.theme"));
+    buildThemeGrid(themeGrid, currentSettings.theme, pickTheme);
     const chartStyleSel = this.q<HTMLSelectElement>("#set-chart-style");
     chartStyleSel.addEventListener("change", () =>
       saveSettings({ ...currentSettings, chartStyle: chartStyleSel.value }),
@@ -2384,7 +2338,7 @@ class SessionApp {
     const pageRowsInput = this.q<HTMLInputElement>("#set-log-page-rows");
     if (pageRowsInput) {
       pageRowsInput.addEventListener("change", () => {
-        saveSettings({ ...currentSettings, logPageRows: Number(pageRowsInput.value) || DEFAULT_SETTINGS.logPageRows });
+        saveSettings({ ...currentSettings, logPageRows: clampInput(pageRowsInput, DEFAULT_SETTINGS.logPageRows) });
         this.logViewPage.setRowsPerPage(currentSettings.logPageRows);
       });
     }
@@ -2484,7 +2438,8 @@ class SessionApp {
 // ══════════════════════════ 标签页管理器（模块级）══════════════════════════
 const sessions = new Map<string, SessionApp>();
 let activeId = "";
-let seqCounter = 0;
+let tabCounter = 0; // 标签序号（「新建 n」）
+let idCounter = 0; // 会话 id 后缀；与序号分开计，否则每开一个标签序号跳两格
 let renamingId: string | null = null;
 let lastSnapJson = "";
 
@@ -2511,18 +2466,23 @@ function flashCopyLabel(btn: HTMLButtonElement): void {
 /** 串口 device → 制造商/产品名（来自 listPorts 的 description，用于捕获文件名） */
 const PORT_NAMES = new Map<string, string>();
 
-/** 是否有会话正在捕获（二进制或日志）：捕获中关闭程序需确认 */
-async function anyCapturing(): Promise<boolean> {
-  for (const s of sessions.values()) {
-    if (s.isLogCapturing) return true;
-    try {
-      const [capturing] = await s.api.captureState();
-      if (capturing) return true;
-    } catch {
-      /* 未连接等 */
-    }
+/** 这些标签页里有没有未保存的捕获。以引擎为准：AI 发起的、页面重新加载之前开始的都算 */
+async function anyCapturing(ids: Iterable<string>): Promise<boolean> {
+  for (const id of ids) {
+    const s = sessions.get(id);
+    if (!s) continue;
+    const query = [s.api.captureState(), s.api.logCaptureState()].map((q) => q.then((r) => r[0]).catch(() => false));
+    if (s.isLogCapturing || (await Promise.all(query)).includes(true)) return true;
   }
   return false;
+}
+
+/** 关闭前的确认框还开着（关标签页与关程序共用，免得叠出第二个） */
+let askingClose = false;
+
+async function confirmClose(title: string, losses: string[]): Promise<boolean> {
+  const { confirm } = await import("@tauri-apps/plugin-dialog");
+  return confirm(losses.join("\n\n"), { title, okLabel: t("quit.ok"), cancelLabel: t("common.cancel") });
 }
 
 const TABS_KEY = "maxcom.tabs.v2";
@@ -2538,7 +2498,7 @@ interface TabStore {
 const MAX_TABS = 12;
 
 function newSessionId(): string {
-  return `t${Date.now().toString(36)}-${(++seqCounter).toString(36)}`;
+  return `t${Date.now().toString(36)}-${(++idCounter).toString(36)}`;
 }
 
 function createSession(name: string | null, snap?: Record<string, string>, id?: string): SessionApp {
@@ -2551,7 +2511,7 @@ function createSession(name: string | null, snap?: Record<string, string>, id?: 
 /** 自动标题：自定义名 > 连接态标签 > 连接参数 > 序号 */
 function tabTitle(s: SessionApp): string {
   if (s.customName) return s.customName;
-  if (s.connected && s.stateLabel) return s.stateLabel;
+  if (s.connected && s.stateLabel) return s.connText;
   if (s.connKind === "serial" && s.portDd.value) return `${shortPortName(s.portDd.value)} @ ${s.baudDd.value}`;
   if ((s.connKind === "tcp_client" || s.connKind === "udp_client" || s.connKind === "ssh" || s.connKind === "telnet") && s.tcpHostDd.value) {
     const proto =
@@ -2561,9 +2521,9 @@ function tabTitle(s: SessionApp): string {
             : "TCP";
     if (s.connKind === "ssh") {
       const user = (s.el.querySelector<HTMLInputElement>("#ssh-user")?.value || "").trim();
-      return `${proto} ${user ? `${user}@` : ""}${s.tcpHostDd.value}:${(s.el.querySelector<HTMLInputElement>("#tcp-port") as HTMLInputElement).value || "8888"}`;
+      return `${proto} ${user ? `${user}@` : ""}${s.tcpHostDd.value}:${(s.el.querySelector<HTMLInputElement>("#tcp-port") as HTMLInputElement).value || defaultPort(s.connKind)}`;
     }
-    return `${proto} ${s.tcpHostDd.value}:${(s.el.querySelector<HTMLInputElement>("#tcp-port") as HTMLInputElement).value || "8888"}`;
+    return `${proto} ${s.tcpHostDd.value}:${(s.el.querySelector<HTMLInputElement>("#tcp-port") as HTMLInputElement).value || defaultPort(s.connKind)}`;
   }
   return t("tab.newDefault", { n: s.seqNo });
 }
@@ -2638,166 +2598,189 @@ function reorderSessions(sourceId: string, targetId: string, side: "left" | "rig
   renderTabs();
 }
 
+/** 会话 id → 标签节点。状态事件随时会来，节点必须沿用：重建会打断正在进行的改名、点击与拖拽 */
+const tabEls = new Map<string, HTMLElement>();
+
 function renderTabs() {
   const strip = document.getElementById("tabstrip")!;
-  // 标签条重绘会 replaceChildren 重置 scrollLeft；先记录再回填，避免数据刷新时跳回开头
-  const prevScroll = strip.scrollLeft;
-  strip.replaceChildren();
-  for (const [id, s] of sessions) {
-    const tab = document.createElement("div");
-    tab.className = `tab${id === activeId ? " active" : ""}`;
-    tab.dataset.sessionId = id;
-    tab.title = s.lastError ? t("state.error", { e: s.lastError }) : tabTitle(s);
-
-    const dot = document.createElement("span");
-    // 与顶栏指示灯同一判据（连接中/重连中=脉冲，失败=红，未连接=灰）
-    dot.className = `tab-dot ${connDotState(s.connected, s.phase, s.lastError !== null)}`;
-
-    const label = document.createElement("span");
-    label.className = "tab-label";
-    if (renamingId === id) {
-      label.replaceChildren(makeRenameInput(s));
-    } else {
-      label.textContent = tabTitle(s);
-      label.addEventListener("dblclick", (e) => {
-        e.stopPropagation();
-        startRename(id);
-      });
-    }
-
-    const close = document.createElement("button");
-    close.className = "tab-close";
-    close.textContent = "✕";
-    close.title = t("tab.close");
-    close.addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeTabById(id);
-    });
-    close.addEventListener("auxclick", (e) => e.stopPropagation());
-
-    tab.append(dot, label, close);
-
-    // ── 标签页拖拽重排（Pointer Capture 保证 WebView2 / 浏览器环境均流畅无阻）──
-    tab.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      if (sessions.size <= 1) return;
-      if (renamingId === id) return;
-      if ((e.target as HTMLElement)?.closest(".tab-close, input")) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let isDragging = false;
-      let dropTarget: { targetId: string; side: "left" | "right" } | null = null;
-
-      const onKeyDown = (ke: KeyboardEvent) => {
-        if (ke.key === "Escape" && isDragging) {
-          cleanup(false);
-        }
-      };
-
-      const cleanup = (applyDrop: boolean) => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerCancel);
-        window.removeEventListener("keydown", onKeyDown);
-
-        if (isDragging) {
-          tab.classList.remove("tab-dragging");
-          tab.style.transform = "";
-          document.body.classList.remove("tabs-reordering");
-          clearTabDragIndicators(strip);
-
-          // 阻断拖拽释放可能触发的冒泡 click，避免误激活其他标签
-          const captureClick = (clickEv: MouseEvent) => {
-            clickEv.stopPropagation();
-            clickEv.preventDefault();
-            window.removeEventListener("click", captureClick, true);
-          };
-          window.addEventListener("click", captureClick, true);
-
-          if (applyDrop && dropTarget) {
-            reorderSessions(id, dropTarget.targetId, dropTarget.side);
-            activate(id);
-          }
-        }
-      };
-
-      const onPointerMove = (ev: PointerEvent) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (!isDragging) {
-          if (Math.hypot(dx, dy) >= 6) {
-            isDragging = true;
-            tab.classList.add("tab-dragging");
-            document.body.classList.add("tabs-reordering");
-          } else {
-            return;
-          }
-        }
-
-        tab.style.transform = `translateX(${dx}px)`;
-
-        // 标签栏边缘自动横向平滑滚动
-        const stripRect = strip.getBoundingClientRect();
-        if (ev.clientX < stripRect.left + 24) {
-          strip.scrollLeft -= 6;
-        } else if (ev.clientX > stripRect.right - 24) {
-          strip.scrollLeft += 6;
-        }
-
-        dropTarget = updateTabDropIndicator(strip, tab, ev.clientX);
-      };
-
-      const onPointerUp = (_ev: PointerEvent) => {
-        cleanup(true);
-      };
-
-      const onPointerCancel = (_ev: PointerEvent) => {
-        cleanup(false);
-      };
-
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerCancel);
-      window.addEventListener("keydown", onKeyDown);
-    });
-
-    tab.addEventListener("click", () => activate(id));
-    tab.addEventListener("auxclick", (e) => {
-      if (e.button === 1) closeTabById(id); // 中键关闭
-    });
-    tab.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation(); // 不落入全局右键菜单
-      openContextMenu(
-        [
-          { label: t("tab.rename"), hint: t("tab.rename.hint"), action: () => startRename(id) },
-          { label: t("tab.duplicate"), hint: t("tab.duplicate.hint"), action: () => duplicateTab(id) },
-          { sep: true },
-          { label: t("tab.closeItem"), hint: "Ctrl+W", action: () => closeTabById(id) },
-          {
-            label: t("tab.closeOther"),
-            action: () => {
-              for (const k of [...sessions.keys()]) if (k !== id) closeTabById(k);
-            },
-          },
-          {
-            label: t("tab.closeRight"),
-            action: () => {
-              const ks = [...sessions.keys()];
-              for (const k of ks.slice(ks.indexOf(id) + 1)) closeTabById(k);
-            },
-          },
-        ],
-        e.clientX,
-        e.clientY,
-      );
-    });
-    strip.appendChild(tab);
+  for (const [id, el] of tabEls) {
+    if (sessions.has(id)) continue;
+    tabEls.delete(id);
+    el.remove();
   }
-  strip.scrollLeft = prevScroll; // 回填滚动位置（内容收缩时浏览器自动钳制）
+  let i = 0;
+  for (const [id, s] of sessions) {
+    let tab = tabEls.get(id);
+    if (!tab) tabEls.set(id, (tab = makeTab(id, strip)));
+    if (strip.children[i] !== tab) strip.insertBefore(tab, strip.children[i] ?? null);
+    i++;
+    tab.classList.toggle("active", id === activeId);
+    tab.title = s.lastError ? t("state.error", { e: s.lastError }) : tabTitle(s);
+    // 与顶栏指示灯同一判据（连接中/重连中=脉冲，失败=红，未连接=灰）
+    tab.querySelector(".tab-dot")!.className = `tab-dot ${connDotState(s.connected, s.phase, s.lastError !== null)}`;
+    const label = tab.querySelector<HTMLElement>(".tab-label")!;
+    if (renamingId === id) {
+      if (!label.querySelector("input")) label.replaceChildren(makeRenameInput(s));
+    } else {
+      const title = tabTitle(s);
+      if (label.textContent !== title || label.firstElementChild) label.textContent = title;
+    }
+  }
+  syncExplodeDots();
   const act = sessions.get(activeId);
   document.title = act ? `${tabTitle(act)} · MAXCOM` : "MAXCOM";
+}
+
+/** 建一个标签节点并接好事件；文字与状态由 renderTabs 填 */
+function makeTab(id: string, strip: HTMLElement): HTMLElement {
+  const tab = document.createElement("div");
+  tab.className = "tab";
+  tab.dataset.sessionId = id;
+
+  const dot = document.createElement("span");
+  dot.className = "tab-dot";
+
+  const label = document.createElement("span");
+  label.className = "tab-label";
+  label.addEventListener("dblclick", (e) => {
+    if (renamingId === id) return; // 双击输入框是选词
+    e.stopPropagation();
+    startRename(id);
+  });
+
+  const close = document.createElement("button");
+  close.className = "tab-close";
+  close.append(iconEl("close"));
+  close.title = t("tab.close");
+  close.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void closeTabs(id);
+  });
+  close.addEventListener("auxclick", (e) => e.stopPropagation());
+
+  tab.append(dot, label, close);
+
+  // ── 标签页拖拽重排（Pointer Capture 保证 WebView2 / 浏览器环境均流畅无阻）──
+  tab.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (sessions.size <= 1) return;
+    if (renamingId === id) return;
+    if ((e.target as HTMLElement)?.closest(".tab-close, input")) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let isDragging = false;
+    let dropTarget: { targetId: string; side: "left" | "right" } | null = null;
+
+    const onKeyDown = (ke: KeyboardEvent) => {
+      if (ke.key === "Escape" && isDragging) {
+        cleanup(false);
+      }
+    };
+
+    const cleanup = (applyDrop: boolean) => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("keydown", onKeyDown);
+
+      if (isDragging) {
+        tab.classList.remove("tab-dragging");
+        tab.style.transform = "";
+        document.body.classList.remove("tabs-reordering");
+        clearTabDragIndicators(strip);
+
+        // 阻断拖拽释放可能触发的冒泡 click，避免误激活其他标签
+        const captureClick = (clickEv: MouseEvent) => {
+          clickEv.stopPropagation();
+          clickEv.preventDefault();
+          window.removeEventListener("click", captureClick, true);
+        };
+        window.addEventListener("click", captureClick, true);
+        // 松手处不是起点标签时浏览器可能不派发 click：不撤掉就会吃掉下一次真正的点击
+        window.setTimeout(() => window.removeEventListener("click", captureClick, true), 50);
+
+        if (applyDrop && dropTarget) {
+          reorderSessions(id, dropTarget.targetId, dropTarget.side);
+          activate(id);
+        }
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!isDragging) {
+        if (Math.hypot(dx, dy) >= 6) {
+          isDragging = true;
+          tab.classList.add("tab-dragging");
+          document.body.classList.add("tabs-reordering");
+        } else {
+          return;
+        }
+      }
+
+      tab.style.transform = `translateX(${dx}px)`;
+
+      // 标签栏边缘自动横向平滑滚动
+      const stripRect = strip.getBoundingClientRect();
+      if (ev.clientX < stripRect.left + 24) {
+        strip.scrollLeft -= 6;
+      } else if (ev.clientX > stripRect.right - 24) {
+        strip.scrollLeft += 6;
+      }
+
+      dropTarget = updateTabDropIndicator(strip, tab, ev.clientX);
+    };
+
+    const onPointerUp = (_ev: PointerEvent) => {
+      cleanup(true);
+    };
+
+    const onPointerCancel = (_ev: PointerEvent) => {
+      cleanup(false);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("keydown", onKeyDown);
+  });
+
+  tab.addEventListener("click", () => activate(id));
+  tab.addEventListener("auxclick", (e) => {
+    if (e.button === 1) void closeTabs(id); // 中键关闭
+  });
+  tab.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation(); // 不落入全局右键菜单
+    openContextMenu(
+      [
+        { icon: "rename", label: t("tab.rename"), hint: t("tab.rename.hint"), action: () => startRename(id) },
+        { icon: "duplicate", label: t("tab.duplicate"), hint: t("tab.duplicate.hint"), action: () => duplicateTab(id) },
+        { sep: true },
+        { icon: "close", label: t("tab.closeItem"), hint: "Ctrl+W", action: () => void closeTabs(id) },
+        {
+          icon: "close-others",
+          label: t("tab.closeOther"),
+          action: () => {
+            void closeTabs(...[...sessions.keys()].filter((k) => k !== id));
+          },
+        },
+        {
+          icon: "close-right",
+          label: t("tab.closeRight"),
+          action: () => {
+            const ks = [...sessions.keys()];
+            void closeTabs(...ks.slice(ks.indexOf(id) + 1));
+          },
+        },
+      ],
+      e.clientX,
+      e.clientY,
+    );
+  });
+  return tab;
 }
 
 /** 切换/新建标签后把活动标签滚入可视区；仅当它被横溢出去时做最小滚动，不打扰已可见的标签 */
@@ -2823,12 +2806,12 @@ function makeRenameInput(s: SessionApp): HTMLInputElement {
     }
   });
   input.addEventListener("blur", () => {
+    if (renamingId !== s.id) return; // 标签已关闭，或输入框已被收起
+    renamingId = null;
     if (!cancelled) {
-      const v = input.value.trim();
-      s.customName = v || null; // 空名回退自动标题
-      if (v) saveTabs();
+      s.customName = input.value.trim() || null; // 空名回退自动标题
+      saveTabs();
     }
-    if (renamingId === s.id) renamingId = null;
     renderTabs();
   });
   input.addEventListener("click", (ev) => ev.stopPropagation());
@@ -2841,12 +2824,15 @@ function makeRenameInput(s: SessionApp): HTMLInputElement {
 }
 
 function startRename(id: string) {
+  if (renamingId !== null) (document.activeElement as HTMLElement | null)?.blur(); // 先提交上一个
   renamingId = id;
   renderTabs();
 }
 
 function activate(id: string) {
   if (!sessions.has(id)) return;
+  closeDropdown();
+  sessions.get(activeId)?.closeSerialSetup();
   activeId = id;
   // 同步给后端：MCP 省略 session 时操作的就是这个页面（AI 的动作直接显示在用户眼前）
   setActiveSession(id);
@@ -2859,22 +2845,43 @@ function activate(id: string) {
   scrollActiveTabIntoView();
 }
 
+/** 到达标签页上限：提示并返回 true */
+function tabsFull(): boolean {
+  if (sessions.size < MAX_TABS) return false;
+  sessions.get(activeId)?.setHint(t("tab.max", { n: MAX_TABS }));
+  return true;
+}
+
 function newTab(): void {
-  if (sessions.size >= MAX_TABS) {
-    sessions.get(activeId)?.setHint(t("tab.max", { n: MAX_TABS }));
-    return;
-  }
+  if (tabsFull()) return;
   const s = createSession(null);
   activate(s.id);
 }
 
 function duplicateTab(id: string): void {
   const src = sessions.get(id);
-  if (!src || sessions.size >= MAX_TABS) return;
-  const snap = deepCopy(src.snapshot());
-  delete snap["timeron"]; // 定时发送不随复制带入勾选态
-  const s = createSession(null, snap);
+  if (!src || tabsFull()) return;
+  const s = createSession(null, deepCopy(src.snapshot()));
   activate(s.id);
+}
+
+/** 用户要关标签页：会丢东西的先问，与关闭程序时一致。一次关好几个也只问一次，取消则一个都不关 */
+async function closeTabs(...ids: string[]): Promise<void> {
+  if (IS_TAURI) {
+    const losses: string[] = [];
+    if ((await Promise.all(ids.map((id) => transferRunning(id)))).includes(true)) losses.push(t("tab.close.transfer"));
+    if (await anyCapturing(ids)) losses.push(t("tab.close.capturing"));
+    if (losses.length) {
+      if (askingClose) return;
+      askingClose = true;
+      try {
+        if (!(await confirmClose(t("tab.closeItem"), losses))) return;
+      } finally {
+        askingClose = false;
+      }
+    }
+  }
+  ids.forEach(closeTabById);
 }
 
 function closeTabById(id: string): void {
@@ -2884,6 +2891,7 @@ function closeTabById(id: string): void {
   const ids = [...sessions.keys()];
   const pos = ids.indexOf(id);
   const next = ids[pos + 1] ?? ids[pos - 1] ?? "";
+  if (renamingId === id) renamingId = null;
   s.destroy();
   sessions.delete(id);
   closeSession(id); // 后端回收：断开连接、停线程
@@ -2940,16 +2948,16 @@ setInterval(() => {
 onRaw((e) => {
   const s = sessions.get(e.session);
   if (!s) return;
-  s.terminalPage.feed(e.bytes);
   s.protocolPage.onRaw(e.bytes);
+  return s.terminalPage.feed(e.bytes, e.skipped);
 });
 onEntries((e) => {
   const s = sessions.get(e.session);
   if (!s) return;
-  s.logViewPage.append(e.batch);
-  s.feedLogCapture(e.batch);
+  s.logViewPage.append(e.batch, e.skipped);
 });
 onState((e) => sessions.get(e.session)?.applyConnState(e.state));
+onOptions((e) => sessions.get(e.session)?.applyOptions(e.options));
 
 // ── 轮询循环（只处理活动标签；后台标签数据由引擎缓冲，事件照常追加）──
 setInterval(() => {
@@ -2978,21 +2986,29 @@ setInterval(() => {
       if (capturing) s.updateCaptureBadge(size);
     })
     .catch(() => {});
+  if (s.isLogCapturing)
+    s.api
+      .logCaptureState()
+      .then(([, lines]) => s.updateLogCaptureBadge(lines))
+      .catch(() => {});
 }, 500);
+
+// 绘图页自带防重入（上一次没回来就跳过），波形不可见时完全不取数
+setInterval(() => {
+  const s = sessions.get(activeId);
+  if (s?.currentPage === "plot" && !document.hidden) void s.plotPage.tick();
+}, 50);
 
 setInterval(() => {
   const s = sessions.get(activeId);
-  if (!s) return;
+  if (s?.currentPage !== "stats") return;
   s.api
-    .plotSnapshot(2000)
-    .then((snap) => {
-      if (s.currentPage === "plot") s.plotPage.update(snap);
-      if (s.currentPage === "stats") s.statsPage.updateChannels(snap);
-    })
+    .plotSnapshot(1)
+    .then((snap) => s.statsPage.updateChannels(snap))
     .catch(() => {
       /* 未连接等 */
     });
-}, 50);
+}, 250);
 
 // ── 设置广播：字体/字号跨所有标签共享 ──
 function applySettingsToAll() {
@@ -3009,11 +3025,13 @@ function applySettingsToAll() {
       .catch((e) => console.error("setZoom failed:", e));
     rootStyle.removeProperty("zoom");
   } else {
+    const was = rootStyle.getPropertyValue("zoom") || "1";
     rootStyle.setProperty("zoom", String(scaleFactor));
+    // 桌面版缩放时 WebView 会报 resize，这里补上：开着的弹层据此重新摆放
+    if (was !== String(scaleFactor)) window.dispatchEvent(new Event("resize"));
   }
-  applyTheme();
-  const resolved = resolveThemeId();
-  const termTheme = TERMINAL_THEMES[resolved] ?? TERMINAL_THEMES.dark;
+  applyTheme(currentSettings.theme);
+  const termTheme = terminalTheme();
   for (const s of sessions.values()) {
     s.applySettingsInputs(currentSettings);
     s.terminalPage.setFontSize(currentSettings.termSize);
@@ -3024,6 +3042,10 @@ function applySettingsToAll() {
     // 统计表格式：即时重渲染（不必等下一轮 50ms 快照：设置页与统计页可能同时开着预览）
     s.statsPage.setFormat({ mode: currentSettings.numFmtMode, digits: currentSettings.numFmtDigits });
   }
+}
+
+function pickTheme(theme: string) {
+  saveSettings({ ...currentSettings, theme });
 }
 
 function saveSettings(st: AppSettings) {
@@ -3282,6 +3304,7 @@ function wireExplodeDrag(tile: HTMLDivElement) {
     explodeTiles.splice(to, 0, moved);
     // 重建 split 树（tile 现在嵌在嵌套 .explode-split-child 容器里，非 grid 顶层直接子节点）
     applyExplodeLayout();
+    resyncExplodeLogs(explodeTiles);
   });
   head.addEventListener("pointerup", () => {
     if (!dragging) return;
@@ -3296,6 +3319,23 @@ function wireExplodeDrag(tile: HTMLDivElement) {
   });
 }
 
+/** 格子标题上的圆点跟着连接状态走（与标签页圆点同一套规则） */
+function syncExplodeDots() {
+  for (const et of explodeTiles) {
+    const s = sessions.get(et.sid);
+    const live = et.tileEl.querySelector<HTMLElement>(".explode-tile-live");
+    if (!s || !live) continue;
+    const st = connDotState(s.connected, s.phase, s.lastError !== null);
+    live.className = `explode-tile-live ${st}`;
+    live.title = t(st === "on" ? "explode.live" : st === "busy" ? "conn.connecting" : "state.disconnected");
+  }
+}
+
+/** 换容器会把收发区的 scrollTop 归零，格子大小没变时连尺寸观察都不触发 → 摆好后逐个复位 */
+function resyncExplodeLogs(tiles: ExplodeTile[]) {
+  for (const t of tiles) sessions.get(t.sid)?.logViewPage.resync();
+}
+
 function openExplode() {
   if (explodeOpen) return;
   const grid = document.getElementById("explode-grid");
@@ -3304,6 +3344,7 @@ function openExplode() {
   explodeGrid = grid;
   explodeTiles = collectExplodeTiles();
   grid.replaceChildren();
+  applyStaticI18n(overlay); // 覆盖层在会话 DOM 之外，切语言时没人管它
   const hint = document.getElementById("explode-hint");
   if (hint) {
     hint.textContent = explodeTiles.length ? t("explode.hintDrag") : t("explode.hintNone");
@@ -3321,8 +3362,6 @@ function openExplode() {
     name.textContent = s ? tabTitle(s) : et.sid;
     const live = document.createElement("span");
     live.className = "explode-tile-live";
-    live.textContent = "●";
-    live.title = t("explode.live");
     head.append(name, live);
     // 主体：会话收发/终端 page section
     const body = document.createElement("div");
@@ -3359,10 +3398,13 @@ function openExplode() {
   }
   overlay.classList.remove("hidden");
   explodeOpen = true;
+  syncExplodeDots();
+  resyncExplodeLogs(explodeTiles);
 }
 
 function closeExplode() {
   if (!explodeOpen) return;
+  closeDropdown(); // 列表可能正挂在覆盖层上
   for (const t of explodeTiles) {
     const s = sessions.get(t.sid);
     if (s) {
@@ -3372,6 +3414,7 @@ function closeExplode() {
     }
     t.tileEl.remove();
   }
+  const moved = explodeTiles;
   explodeTiles = [];
   document.getElementById("titlebar")?.classList.remove("hidden");
   document.getElementById("session-root")?.classList.remove("hidden");
@@ -3383,12 +3426,10 @@ function closeExplode() {
   }
   document.getElementById("explode-overlay")?.classList.add("hidden");
   explodeOpen = false;
+  resyncExplodeLogs(moved);
 }
 
 document.getElementById("explode-close")?.addEventListener("click", () => closeExplode());
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && explodeOpen) closeExplode();
-});
 
 // 顶栏右键 → 爆炸视图入口（避开按钮/标签格）
 {
@@ -3403,6 +3444,7 @@ window.addEventListener("keydown", (e) => {
       openContextMenu(
         [
           {
+            icon: "tiles",
             label: t("explode.open"),
             hint: t("explode.open.hint"),
             action: () => openExplode(),
@@ -3447,22 +3489,42 @@ document.addEventListener("click", (e) => {
   else window.open(href, "_blank", "noopener");
 });
 
+// ── 绘图页的空格 / 方向键等快捷键：鼠标点过页外的按钮（连接、标签栏、侧栏）后焦点会留在按钮上，
+//    接着按空格就又按了它一次（比如断开连接）。页内的按钮由 plotcontrols 处理；键盘操作（detail = 0）不动。
+window.addEventListener(
+  "click",
+  (e) => {
+    if (e.detail === 0 || sessions.get(activeId)?.currentPage !== "plot") return;
+    const el = (e.target as HTMLElement).closest?.<HTMLElement>("button, input[type=checkbox]");
+    if (el && !el.closest(".dd, #page-plot")) el.blur();
+  },
+  true,
+);
+
 // ── 标题栏静态标签（win-* 按钮 title 等）按当前语言落地 ──
 {
   const titlebar = document.getElementById("titlebar");
   if (titlebar) applyStaticI18n(titlebar);
+  applyStaticI18n(document.getElementById("explode-overlay")!);
+  const themeBtn = document.getElementById("theme-btn");
+  if (themeBtn) wireThemeButton(themeBtn, () => currentSettings.theme, pickTheme);
 }
 
 // ── 键盘快捷键：Ctrl+T 新建 / Ctrl+W 关闭 / Ctrl+Tab 切换 ──
 window.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
   const k = e.key.toLowerCase();
+  // 爆炸视图里看不到标签栏，格子也是打开时定下的：不新建、不关闭、不切换，只拦下按键
+  if (explodeOpen && (k === "t" || k === "w" || e.key === "Tab")) {
+    e.preventDefault();
+    return;
+  }
   if (k === "t") {
     e.preventDefault();
     newTab();
   } else if (k === "w" && !e.shiftKey) {
     e.preventDefault();
-    closeTabById(activeId);
+    void closeTabs(activeId);
   } else if (e.key === "Tab") {
     e.preventDefault();
     cycleTab(e.shiftKey ? -1 : 1);
@@ -3474,20 +3536,27 @@ window.addEventListener("keydown", (e) => {
     // 终端页的查找条常驻在工具条上，纯鼠标操作，不需要快捷键。
     if (sessions.get(activeId)?.currentPage === "terminal") return;
     e.preventDefault();
+    // 爆炸视图里没有本标签的收发页：查找栏开了也看不见
+    if (explodeOpen && !explodeTiles.some((et) => et.sid === activeId && et.pageEl.id === "page-logview")) return;
     sessions.get(activeId)?.openFind();
   }
 });
 
-// Esc：任一会话的查找栏开着就收起（优先于爆炸视图的 Esc 退出）。
+// 串口设置面板：点别处收起，窗口变窄时跟着挪
+document.addEventListener("pointerdown", (e) => void sessions.get(activeId)?.closeSerialSetup(e.target as Element), true);
+window.addEventListener("resize", () => sessions.get(activeId)?.placeSerialSetup());
+
+// Esc：一次只收一层，依次为串口设置面板、查找栏、爆炸视图。
 // 终端页的查找条常驻、不需要 Esc（终端自身的 Esc 要直通远端），故不在此处理。
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   const s = sessions.get(activeId);
+  if (s?.closeSerialSetup()) return;
   if (s?.findOpen) {
     e.preventDefault();
     e.stopPropagation();
     s.closeFind();
-  }
+  } else closeExplode();
 });
 
 // ── 自绘标题栏：最小化 / 最大化 / 关闭（Tauri 权限已在 capabilities 开启）──
@@ -3497,35 +3566,21 @@ if (IS_TAURI) {
     document.getElementById("win-min")?.addEventListener("click", () => void win.minimize());
     document.getElementById("win-max")?.addEventListener("click", () => void win.toggleMaximize());
     document.getElementById("win-close")?.addEventListener("click", () => void win.close());
-    // 捕获中关闭程序：先确认再退（防止丢失未保存的捕获数据）
-    let closing = false; // 处理中标志，防 async 决策期间重复点击弹二次确认
-    void (async () => {
-      const { confirm } = await import("@tauri-apps/plugin-dialog");
-      void win.onCloseRequested(async (event) => {
-        if (closing) {
-          event.preventDefault(); // 已在处理流程中：再拦一次，别弹第二个确认
-          return;
-        }
-        closing = true;
-        event.preventDefault(); // 一律先拦截，再异步判定（防 await 期间窗口已关）
-        try {
-          if (!(await anyCapturing())) {
-            await win.destroy(); // 未在捕获：destroy 直接关（不重入 onCloseRequested，无死锁）
-            return;
-          }
-          const ok = await confirm("正在捕获中，关闭将丢失未保存的捕获数据。确定要关闭吗？", {
-            title: "确认关闭",
-            okLabel: "关闭",
-            cancelLabel: "取消",
-          });
-          if (ok) {
-            await win.destroy(); // 确认：destroy 直接关（不再触发 closeRequested，规避 close() 重入不生效）
-          }
-        } finally {
-          closing = false;
-        }
-      });
-    })();
+    // 关闭程序：正在烧录 / 传输文件，或有未保存的捕获时，先确认再退
+    void win.onCloseRequested(async (event) => {
+      event.preventDefault(); // 一律先拦截，再异步判定（防 await 期间窗口已关）
+      if (askingClose) return; // 已在处理：别弹第二个确认
+      askingClose = true;
+      try {
+        const losses: string[] = [];
+        if (await transferRunning()) losses.push(t("quit.transfer"));
+        if (await anyCapturing(sessions.keys())) losses.push(t("quit.capturing"));
+        // destroy 直接关：不再触发 closeRequested（close() 重入不生效）
+        if (!losses.length || (await confirmClose(t("quit.title"), losses))) await win.destroy();
+      } finally {
+        askingClose = false;
+      }
+    });
     void win.isMaximized().then((m) => document.getElementById("win-max")?.classList.toggle("maxed", m));
     void win.onResized(() => {
       void win.isMaximized().then((m) => document.getElementById("win-max")?.classList.toggle("maxed", m));
@@ -3633,62 +3688,89 @@ window.addEventListener("contextmenu", (e) => {
   if (tv instanceof HTMLInputElement || tv instanceof HTMLTextAreaElement) tv.focus();
   const items: CtxItem[] = [];
   const S = sessions.get(activeId);
+  // 捕获中的按钮：点击 = 保存，放弃放在右键
+  const capBtn = tv.closest?.("#capture-bin-btn.recording, #capture-log-btn.recording");
+  if (S && capBtn) {
+    const bin = capBtn.id === "capture-bin-btn";
+    items.push({
+      icon: "trash",
+      label: t(bin ? "log.captureBin.discard" : "log.captureLog.discard"),
+      hint: t("log.capture.discard.hint"),
+      action: () => void S.discardCapture(bin).catch(S.saveFailed),
+    });
+    openContextMenu(items, me.clientX, me.clientY);
+    return;
+  }
   // 终端页：右键走 xterm 选区/粘贴（xterm 内部选区不是 DOM 选区，commonEditItems 识别不到，
   // 且粘贴应经 onData 发往端口而非改 input 值）
   if (S && S.currentPage === "terminal" && tv.closest?.(".term-host")) {
     const tpage = S.terminalPage;
     items.push({
+      icon: "copy",
       label: t("ctx.copy"),
       enabled: !!tpage && tpage.getSelectionText().length > 0,
       action: () => {
         const text = tpage?.getSelectionText();
-        if (text) void navigator.clipboard.writeText(text);
+        if (text) void writeClipboard(text).then((ok) => ok || S.setHint(t("ctx.copy.fail")));
       },
     });
     items.push({
+      icon: "paste",
       label: t("ctx.paste"),
       hint: t("ctx.paste.hint"),
       action: () =>
         void navigator.clipboard
           .readText()
           .then((text) => tpage?.pasteTerm(text))
-          .catch(() => {}),
+          .catch(() => S.setHint(t("ctx.paste.failTerm"))),
     });
-    items.push({ label: t("ctx.selectAll"), action: () => tpage?.selectAllTerm() });
+    items.push({ icon: "select-all", label: t("ctx.selectAll"), action: () => tpage?.selectAllTerm() });
   } else {
     if (S && S.currentPage === "plot") {
       const cell = tv.closest?.(".plot-cell") as HTMLElement | null;
       if (cell) {
         const chAttr = cell.dataset.ch;
         items.push({
+          icon: "image",
           label: t("ctx.copyPng"),
           hint: t("ctx.copyPng.hint"),
-          action: () => S.plotPage.copyChartPng(chAttr === undefined ? null : Number(chAttr)),
+          action: () => void S.plotPage.copyChartPng(chAttr === undefined ? null : Number(chAttr)),
         });
         items.push({
+          icon: "file-csv",
           label: t("ctx.exportCsv"),
-          hint: chAttr === undefined ? t("ctx.exportCsv.all") : t("ctx.exportCsv.ch", { n: Number(chAttr) + 1 }),
-          action: () => S.plotPage.exportCsv(chAttr === undefined ? null : Number(chAttr)),
+          hint: chAttr === undefined ? t("ctx.exportCsv.all") : S.plotPage.labelFor(Number(chAttr)),
+          action: () => void S.plotPage.exportCsv(chAttr === undefined ? null : Number(chAttr)),
+        });
+        items.push({
+          label: t("ctx.exportCsvView"),
+          hint: t("ctx.exportCsv.all"),
+          action: () => void S.plotPage.exportCsv(null, true),
         });
         items.push({ sep: true });
       } else if (tv.closest?.("#plot-bars") || tv.closest?.("#plot-holder")) {
         items.push({
+          icon: "file-csv",
           label: t("ctx.exportCsv"),
           hint: t("ctx.exportCsv.all"),
-          action: () => S.plotPage.exportCsv(null),
+          action: () => void S.plotPage.exportCsv(null),
         });
         items.push({ sep: true });
       }
     }
-    items.push(...commonEditItems());
+    items.push(...commonEditItems((msg) => S?.setHint(msg)));
   }
   // 顶置弹出接收窗口（收发页/终端页右键）：独立置顶小窗实时显示本会话接收区
   if (S && S.connected && (S.currentPage === "terminal" || S.currentPage === "logview")) {
     items.push({ sep: true });
     items.push({
+      icon: "pin",
       label: t("ctx.popupReceive"),
       hint: t("ctx.popupReceive.hint"),
-      action: () => void openPopupWindow(S.id, S.currentPage === "terminal" ? "terminal" : "logview"),
+      action: () =>
+        void openPopupWindow(S.id, S.currentPage === "terminal" ? "terminal" : "logview", () => void S.reclaimPty()).catch(
+          (e) => S.setHint(t("ctx.popupReceive.fail", { e })),
+        ),
     });
   }
   openContextMenu(items, me.clientX, me.clientY);
@@ -3784,6 +3866,18 @@ if (!import.meta.env.DEV) {
 // 只重渲染设置页那张卡，不触碰会话/链路等业务状态（与 __MAXCOM_TERM_PROBE__ 同类）。
 (window as unknown as { __MAXCOM_MCP_STATUS__?: (s: McpStatus) => void }).__MAXCOM_MCP_STATUS__ = (s) =>
   applyMcpStatusToAll(s);
+
+// 绘图探针（仅回归/调试用）：读视口状态、手动推进演示数据，让浏览器用例不依赖时钟。
+(window as unknown as { __MAXCOM_PLOT_PROBE__?: unknown }).__MAXCOM_PLOT_PROBE__ = {
+  state: () => sessions.get(activeId)?.plotPage.debugState(),
+  tick: () => sessions.get(activeId)?.plotPage.tick(),
+  /** 停表并推进 n 个点 / 组 */
+  feed: (n: number) => {
+    const m = (sessions.get(activeId)?.api as { plot?: MockPlot } | undefined)?.plot;
+    if (m) m.manual = true;
+    m?.feed(n);
+  },
+};
 
 // 统计表探针（仅回归/调试用）：jsdom 里的演示后端不产生通道指标，回归脚本靠它喂一条快照
 // 再读回表格文本 —— 这是验证「设置页改的数值格式真的落到统计表上」的唯一入口。

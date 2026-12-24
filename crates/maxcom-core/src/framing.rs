@@ -15,7 +15,8 @@ pub struct TimedFrame {
 }
 
 /// 时间戳显示模式（契约：global-config / logview）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TimestampMode {
     /// 绝对 `HH:MM:SS.ms`
     #[default]
@@ -24,6 +25,8 @@ pub enum TimestampMode {
     Relative,
     /// 差值 `Δms`
     Delta,
+    /// 不显示
+    None,
 }
 
 impl TimestampMode {
@@ -32,6 +35,7 @@ impl TimestampMode {
             "absolute" => Some(Self::Absolute),
             "relative" => Some(Self::Relative),
             "delta" => Some(Self::Delta),
+            "none" => Some(Self::None),
             _ => None,
         }
     }
@@ -41,6 +45,7 @@ impl TimestampMode {
             Self::Absolute => "absolute",
             Self::Relative => "relative",
             Self::Delta => "delta",
+            Self::None => "none",
         }
     }
 }
@@ -160,6 +165,7 @@ pub fn format_timestamp(
     base_ms: Option<i64>,
 ) -> String {
     match mode {
+        TimestampMode::None => String::new(),
         TimestampMode::Delta => match base_ms {
             None => "+0ms".to_string(),
             Some(base) => {
@@ -241,7 +247,7 @@ mod tests {
 
     #[test]
     fn timestamp_formats() {
-        use TimestampMode::*;
+        use TimestampMode::{Absolute, Delta, Relative};
         // absolute：epoch + monotonic 偏移
         assert_eq!(format_timestamp(0, Absolute, Some(0), None), "00:00:00.000");
         assert_eq!(
@@ -255,5 +261,17 @@ mod tests {
         assert_eq!(format_timestamp(1500, Delta, None, Some(1000)), "Δ+500ms");
         assert_eq!(format_timestamp(900, Delta, None, Some(1000)), "Δ-100ms");
         assert_eq!(format_timestamp(900, Delta, None, None), "+0ms");
+        assert_eq!(format_timestamp(900, TimestampMode::None, None, None), "");
+    }
+
+    /// 界面下拉框的每个取值都要能原样往返：认不得的会退回 absolute，再发回去就改掉了用户的设置
+    #[test]
+    fn every_mode_of_the_ui_survives_a_round_trip() {
+        for s in ["absolute", "relative", "delta", "none"] {
+            let mode = TimestampMode::parse(s).expect(s);
+            assert_eq!(mode.as_str(), s);
+            assert_eq!(serde_json::to_value(mode).unwrap(), s);
+        }
+        assert_eq!(TimestampMode::parse("bogus"), None);
     }
 }

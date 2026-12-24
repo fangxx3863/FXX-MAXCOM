@@ -6,14 +6,21 @@
     <title>MAXCOM</title>
     <!-- 关键内联样式：WebView 起动到 CSS 就绪期间保持深色，消除白屏闪烁 -->
     <style>html{background:#14161a}</style>
+    <!-- Linux 的 LANG=C / POSIX 会让 navigator.language 变成 "C"，uPlot 加载时拿它建 Intl.NumberFormat 会抛错，
+         界面就永远停在启动页。必须赶在模块脚本之前纠正 -->
+    <script>
+      try { new Intl.NumberFormat(navigator.language); }
+      catch { Object.defineProperty(navigator, "language", { value: "en-US", configurable: true }); }
+    </script>
   </head>
   <body>
     <!-- 自绘标题栏（decorations:false）：品牌名 + 标签条 + 窗口控制；空白区可拖拽移动窗口 -->
     <header id="titlebar">
       <div id="brand" data-tauri-drag-region>MAXCOM</div>
       <div id="tabstrip"></div>
-      <button id="tab-new" title="新建标签页 (Ctrl+T)" data-i18n-title="tab.new">＋</button>
+      <button id="tab-new" title="新建标签页 (Ctrl+T)" data-i18n-title="tab.new"><i data-icon="add" aria-hidden="true"></i></button>
       <div class="tb-drag" data-tauri-drag-region></div>
+      <button id="theme-btn" title="切换主题" data-i18n-title="theme.switch"><i data-icon="palette" aria-hidden="true"></i></button>
       <div id="win-controls">
         <button id="win-min" title="最小化" data-i18n-title="win.min">
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 5 H9.5" fill="none" stroke="currentColor" stroke-width="1"/></svg>
@@ -37,55 +44,66 @@
     </div>
     <div id="session-root">
     <header id="topbar">
-      <div id="conn-type-dd"></div>
-      <div id="serial-port-dd" class="grow"></div>
-      <button id="refresh-ports" title="刷新串口列表" data-i18n-title="refresh.ports">⟳</button>
-      <div id="baud-dd"></div>
-      <div class="serial-setup-wrap serial-only">
-        <button id="more-serial" title="数据位/停止位/校验/流控" data-i18n-title="serial.more.title" data-i18n="serial.more">更多串口设置 ⚙</button>
-        <div id="serial-setup" class="setup-pop hidden">
-          <div class="setup-title" data-i18n="serial.setup.title">串口设置</div>
-          <span class="ctl"><span data-i18n="serial.databits">数据位</span> <div id="databits-dd"></div></span>
-          <span class="ctl"><span data-i18n="serial.stopbits">停止位</span> <div id="stopbits-dd"></div></span>
-          <span class="ctl"><span data-i18n="serial.parity">校验</span> <div id="parity-dd"></div></span>
-          <span class="ctl"><span data-i18n="serial.flowctl">流控</span> <div id="flowctl-dd"></div></span>
-          <button id="setup-ok" class="primary" data-i18n="common.ok">确定</button>
-        </div>
+      <!-- 分组：类型 / 目标 / 参数 / 选项 / 连接。组内控件按连接类型显隐，整组为空时由 CSS 收起 -->
+      <div class="tb-group tb-type">
+        <div id="conn-type-dd"></div>
       </div>
-      <label class="chk serial-only"><input id="dtr-chk" type="checkbox" />DTR</label>
-      <label class="chk serial-only"><input id="rts-chk" type="checkbox" />RTS</label>
-      <div id="tcp-host-dd" class="hidden"></div>
-      <input id="tcp-port" type="number" data-i18n-placeholder="tcp.port.placeholder" placeholder="端口" value="8888" class="hidden" />
-      <input id="ssh-user" type="text" data-i18n-placeholder="ssh.user.placeholder" placeholder="用户名" value="" class="hidden" />
-      <input id="ssh-pass" type="password" data-i18n-placeholder="ssh.pass.placeholder" placeholder="密码(可选)" value="" class="hidden" />
-      <div id="probe-dd" class="rtt-only hidden"></div>
-      <button id="refresh-probes" title="刷新探针列表" data-i18n-title="refresh.probes" class="rtt-only hidden">⟳</button>
-      <div id="rtt-chip-dd" class="rtt-only hidden"></div>
-      <input id="rtt-up" type="number" data-i18n-placeholder="rtt.up.placeholder" placeholder="UP通道" value="0" class="rtt-only hidden" title="RTT up 通道（目标→主机，打印输出）" data-i18n-title="rtt.up.title" />
-      <input id="rtt-down" type="number" data-i18n-placeholder="rtt.down.placeholder" placeholder="DOWN通道" value="0" class="rtt-only hidden" title="RTT down 通道（主机→目标，发送）" data-i18n-title="rtt.down.title" />
-      <input id="rtt-addr" type="text" data-i18n-placeholder="rtt.addr.placeholder" placeholder="RTT地址(可选)" value="" class="rtt-only hidden" title="RTT 控制块地址，留空自动扫描" data-i18n-title="rtt.addr.title" />
-      <div id="usb-device-dd" class="usb-only hidden"></div>
-      <button id="refresh-usb" title="刷新 USB 设备列表" data-i18n-title="refresh.usb" class="usb-only hidden">⟳</button>
-      <div id="usb-iface-dd" class="usb-only hidden"></div>
-      <div id="hid-device-dd" class="hid-only hidden"></div>
-      <button id="refresh-hid" title="刷新 HID 设备列表" data-i18n-title="refresh.hid" class="hid-only hidden">⟳</button>
-      <input id="hid-report-id" type="number" min="0" max="255" value="0" class="hid-only hidden" data-i18n-placeholder="hid.reportId.placeholder" placeholder="Report ID" title="写时前置的 Report ID（单报告设备为 0）" data-i18n-title="hid.reportId.title" />
-      <label class="chk hid-only hidden"><input id="hid-strip" type="checkbox" checked /><span data-i18n="hid.strip">剥 Report ID</span></label>
-      <label class="chk"><input id="auto-reconnect" type="checkbox" checked /><span data-i18n="conn.autoReconnect">自动重连</span></label>
-      <button id="connect-btn" class="primary" data-i18n="conn.connect">连接</button>
-      <span id="conn-state" class="dot off" title="未连接" data-i18n-title="state.disconnected"></span>
-      <span id="conn-label"></span>
+      <div class="tb-group tb-target">
+        <div id="serial-port-dd" class="grow"></div>
+        <button id="refresh-ports" title="刷新串口列表" data-i18n-title="refresh.ports" class="icon-btn"><i data-icon="refresh" aria-hidden="true"></i></button>
+        <div id="tcp-host-dd" class="hidden"></div>
+        <input id="tcp-port" type="number" data-i18n-placeholder="tcp.port.placeholder" placeholder="端口" value="8888" class="hidden" />
+        <div id="probe-dd" class="rtt-only hidden"></div>
+        <button id="refresh-probes" title="刷新探针列表" data-i18n-title="refresh.probes" class="icon-btn rtt-only hidden"><i data-icon="refresh" aria-hidden="true"></i></button>
+        <div id="rtt-chip-dd" class="rtt-only hidden"></div>
+        <div id="usb-device-dd" class="usb-only hidden"></div>
+        <button id="refresh-usb" title="刷新 USB 设备列表" data-i18n-title="refresh.usb" class="icon-btn usb-only hidden"><i data-icon="refresh" aria-hidden="true"></i></button>
+        <div id="usb-iface-dd" class="usb-only hidden"></div>
+        <div id="hid-device-dd" class="hid-only hidden"></div>
+        <button id="refresh-hid" title="刷新 HID 设备列表" data-i18n-title="refresh.hid" class="icon-btn hid-only hidden"><i data-icon="refresh" aria-hidden="true"></i></button>
+      </div>
+      <div class="tb-group tb-params">
+        <div id="baud-dd"></div>
+        <div class="serial-setup-wrap serial-only">
+          <button id="more-serial" title="数据位/停止位/校验/流控" data-i18n-title="serial.more.title"><i data-icon="sliders" aria-hidden="true"></i><span data-i18n="serial.more">更多串口设置</span></button>
+          <div id="serial-setup" class="setup-pop hidden">
+            <div class="setup-title" data-i18n="serial.setup.title">串口设置</div>
+            <span class="ctl"><span data-i18n="serial.databits">数据位</span> <div id="databits-dd"></div></span>
+            <span class="ctl"><span data-i18n="serial.stopbits">停止位</span> <div id="stopbits-dd"></div></span>
+            <span class="ctl"><span data-i18n="serial.parity">校验</span> <div id="parity-dd"></div></span>
+            <span class="ctl"><span data-i18n="serial.flowctl">流控</span> <div id="flowctl-dd"></div></span>
+            <button id="setup-ok" class="primary" data-i18n="common.ok">确定</button>
+          </div>
+        </div>
+        <input id="ssh-user" type="text" data-i18n-placeholder="ssh.user.placeholder" placeholder="用户名" value="" class="hidden" />
+        <input id="ssh-pass" type="password" data-i18n-placeholder="ssh.pass.placeholder" placeholder="密码(可选)" value="" class="hidden" />
+        <label class="fld rtt-only hidden"><span data-i18n="rtt.up.label">UP</span><input id="rtt-up" type="number" min="0" value="0" title="RTT up 通道（目标→主机，打印输出）" data-i18n-title="rtt.up.title" /></label>
+        <label class="fld rtt-only hidden"><span data-i18n="rtt.down.label">DOWN</span><input id="rtt-down" type="number" min="0" value="0" title="RTT down 通道（主机→目标，发送）" data-i18n-title="rtt.down.title" /></label>
+        <input id="rtt-addr" type="text" data-i18n-placeholder="rtt.addr.placeholder" placeholder="RTT地址(可选)" value="" class="rtt-only hidden" title="RTT 控制块地址，按十六进制解析（0x 可省，如 20000000 = 0x20000000）；留空自动扫描" data-i18n-title="rtt.addr.title" />
+        <label class="fld hid-only hidden"><span data-i18n="hid.reportId.placeholder">Report ID</span><input id="hid-report-id" type="number" min="0" max="255" value="0" title="发送时放在开头的 Report ID（设备没有编号报告时填 0）" data-i18n-title="hid.reportId.title" /></label>
+      </div>
+      <div class="tb-group tb-opts">
+        <label class="chk serial-only"><input id="dtr-chk" type="checkbox" />DTR</label>
+        <label class="chk serial-only"><input id="rts-chk" type="checkbox" />RTS</label>
+        <label class="chk hid-only hidden" title="接收时去掉每个报告开头的 Report ID。只对使用编号报告的设备起作用；没有编号报告的设备，数据里本来就没有这个字节" data-i18n-title="hid.strip.title"><input id="hid-strip" type="checkbox" checked /><span data-i18n="hid.strip">剥 Report ID</span></label>
+        <label class="chk"><input id="auto-reconnect" type="checkbox" checked /><span data-i18n="conn.autoReconnect">自动重连</span></label>
+      </div>
+      <div class="tb-group tb-action">
+        <button id="connect-btn" class="primary" data-i18n="conn.connect">连接</button>
+        <span id="conn-state" class="dot off" title="未连接" data-i18n-title="state.disconnected"></span>
+        <span id="conn-label"></span>
+      </div>
     </header>
     <div id="layout">
       <nav id="sidebar">
-        <button data-page="terminal" title="交互式终端" data-i18n-title="page.terminal.title">⌨️<span data-i18n="page.terminal">终端</span></button>
-        <button data-page="logview" class="active" title="传统收发" data-i18n-title="page.logview.title">📄<span data-i18n="page.logview">收发</span></button>
-        <button data-page="plot" title="数据绘图" data-i18n-title="page.plot.title">📈<span data-i18n="page.plot">绘图</span></button>
-        <button data-page="stats" title="统计仪表盘" data-i18n-title="page.stats.title">📊<span data-i18n="page.stats">统计</span></button>
-        <button data-page="flash" title="烧录" data-i18n-title="page.flash.title">🔥<span data-i18n="page.flash">烧录</span></button>
-        <button data-page="protocol" title="协议" data-i18n-title="page.protocol.title">🧩<span data-i18n="page.protocol">协议</span></button>
-        <button data-page="tools" title="工具" data-i18n-title="page.tools.title">🧰<span data-i18n="page.tools">工具</span></button>
-        <button data-page="settings" title="设置" data-i18n-title="page.settings.title">⚙️<span data-i18n="page.settings">设置</span></button>
+        <button data-page="terminal" title="交互式终端" data-i18n-title="page.terminal.title"><i data-icon="terminal" aria-hidden="true"></i><span data-i18n="page.terminal">终端</span></button>
+        <button data-page="logview" class="active" title="传统收发" data-i18n-title="page.logview.title"><i data-icon="transfer" aria-hidden="true"></i><span data-i18n="page.logview">收发</span></button>
+        <button data-page="plot" title="数据绘图" data-i18n-title="page.plot.title"><i data-icon="plot" aria-hidden="true"></i><span data-i18n="page.plot">绘图</span></button>
+        <button data-page="stats" title="统计仪表盘" data-i18n-title="page.stats.title"><i data-icon="stats" aria-hidden="true"></i><span data-i18n="page.stats">统计</span></button>
+        <button data-page="flash" title="烧录" data-i18n-title="page.flash.title"><i data-icon="flash" aria-hidden="true"></i><span data-i18n="page.flash">烧录</span></button>
+        <button data-page="protocol" title="协议" data-i18n-title="page.protocol.title"><i data-icon="protocol" aria-hidden="true"></i><span data-i18n="page.protocol">协议</span></button>
+        <button data-page="tools" title="工具" data-i18n-title="page.tools.title"><i data-icon="tools" aria-hidden="true"></i><span data-i18n="page.tools">工具</span></button>
+        <button data-page="settings" title="设置" data-i18n-title="page.settings.title"><i data-icon="settings" aria-hidden="true"></i><span data-i18n="page.settings">设置</span></button>
       </nav>
       <main id="pages">
         <section id="page-terminal" class="page hidden"></section>
@@ -96,14 +114,16 @@
                 <span class="ctl"><span data-i18n="log.timestamp">时间戳</span> <div id="ts-mode-dd" class="inline-dd"></div></span>
                 <span class="ctl"><span data-i18n="log.encoding">编码</span> <div id="encoding-dd" class="inline-dd"></div></span>
                 <span class="ctl"><span data-i18n="log.splitMode">分包</span> <div id="split-mode-dd" class="inline-dd"></div></span>
-                <label id="idle-timeout-ctl"><span data-i18n="log.idleTimeout">超时(ms)</span> <input id="idle-timeout" type="number" min="1" max="500" value="10" /></label>
+                <label id="idle-timeout-ctl"><span data-i18n="log.idleTimeout">超时(ms)</span> <input id="idle-timeout" type="number" min="1" max="60000" value="10" /></label>
                 <label><input id="hex-display" type="checkbox" /><span data-i18n="log.hexDisplay">HEX显示</span></label>
                 <label><input id="autoscroll" type="checkbox" checked /><span data-i18n="log.autoscroll">自动滚动</span></label>
                 <input id="quick-filter" data-i18n-placeholder="log.filter.placeholder" data-i18n-title="log.filter.title" placeholder="过滤：仅显示匹配行" title="支持正则（非法时按子串匹配），对新旧数据即时生效" size="16" />
-                <button id="clear-log" data-i18n="common.clear">清空</button>
-                <button id="save-history-btn" title="保存当前收发窗口的全部内容" data-i18n-title="log.saveHistory.title" data-i18n="log.saveHistory">保存历史</button>
-                <button id="toggle-multistr" title="多字符串/HEX 发送面板" data-i18n-title="log.multistr.title" data-i18n="log.multistr">多字符串</button>
-                <button id="toggle-rules" title="过滤与染色规则" data-i18n-title="log.rules.title" data-i18n="log.rules">规则</button>
+                <span class="tb-actions">
+                  <button id="clear-log"><i data-icon="trash" aria-hidden="true"></i><span class="btn-label" data-i18n="common.clear">清空</span></button>
+                  <button id="save-history-btn" title="保存当前收发窗口的全部内容" data-i18n-title="log.saveHistory.title"><i data-icon="save" aria-hidden="true"></i><span class="btn-label" data-i18n="log.saveHistory">保存历史</span></button>
+                  <button id="toggle-multistr" title="多字符串/HEX 发送面板" data-i18n-title="log.multistr.title"><i data-icon="list" aria-hidden="true"></i><span class="btn-label" data-i18n="log.multistr">多字符串</span></button>
+                  <button id="toggle-rules" title="过滤与染色规则" data-i18n-title="log.rules.title"><i data-icon="filter" aria-hidden="true"></i><span class="btn-label" data-i18n="log.rules">规则</span></button>
+                </span>
               </div>
               <div id="log-view-wrap">
                 <!-- 查找栏（Ctrl+F）：定位并高亮命中，不过滤任何行。锚在内容区右上角，不遮挡控制条 -->
@@ -112,11 +132,11 @@
                     data-i18n-placeholder="find.placeholder" data-i18n-title="find.title"
                     placeholder="查找…" title="支持正则（非法时按子串匹配）" />
                   <span id="find-count" class="empty">0/0</span>
-                  <button id="find-prev" title="上一个 (Shift+Enter)" data-i18n-title="find.prev">↑</button>
-                  <button id="find-next" title="下一个 (Enter)" data-i18n-title="find.next">↓</button>
-                  <button id="find-close" title="关闭 (Esc)" data-i18n-title="find.close">✕</button>
+                  <button id="find-prev" title="上一个 (Shift+Enter)" data-i18n-title="find.prev"><i data-icon="arrow-up" aria-hidden="true"></i></button>
+                  <button id="find-next" title="下一个 (Enter)" data-i18n-title="find.next"><i data-icon="arrow-down" aria-hidden="true"></i></button>
+                  <button id="find-close" title="关闭 (Esc)" data-i18n-title="find.close"><i data-icon="close" aria-hidden="true"></i></button>
                 </div>
-                <div id="log-view"></div>
+                <div id="log-view" tabindex="0" data-i18n-empty="log.emptyState"></div>
                 <div id="find-marks" class="hidden"></div>
               </div>
               <div id="send-panel">
@@ -127,90 +147,135 @@
                 <div class="send-row send-actions">
                   <span class="ctl"><span data-i18n="log.newline">换行</span> <div id="send-newline-dd" class="inline-dd"></div></span>
                   <label class="chk"><input id="timer-send" type="checkbox" /><span data-i18n="log.timer">定时</span></label>
-                  <input id="timer-ms" type="number" min="10" value="1000" title="定时发送间隔(ms)" data-i18n-title="log.timer.ms" /><span class="unit">ms</span>
+                  <input id="timer-ms" type="number" min="10" max="86400000" value="1000" title="定时发送间隔(ms)" data-i18n-title="log.timer.ms" /><span class="unit">ms</span>
                   <label class="chk" title="点击收发区后键盘直接发送到设备（类似终端）" data-i18n-title="log.direct.title"><input id="direct-input" type="checkbox" /><span data-i18n="log.direct">直通</span></label>
                   <label class="chk" title="发送后把内容同步显示到收发区（设备不回显时用）" data-i18n-title="log.localEcho.title"><input id="local-echo" type="checkbox" /><span data-i18n="log.localEcho">本地回显</span></label>
                   <span class="hint" id="send-hint"></span>
                   <span class="spacer"></span>
-                  <button id="file-btn" title="分块发送文件原始字节" data-i18n-title="log.file.title" data-i18n="log.file">发文件</button>
-                  <input id="file-input" type="file" class="hidden" />
-                  <button id="capture-bin-btn" title="捕获接收数据为原始二进制（分块写临时目录，支持 G 级数据）" data-i18n-title="log.captureBin.title" data-i18n="log.captureBin">捕获二进制</button>
-                  <button id="capture-log-btn" title="捕获接收日志为可读文本文件" data-i18n-title="log.captureLog.title" data-i18n="log.captureLog">捕获日志</button>
-                  <button id="send-btn" class="primary" data-i18n="log.send.main">发送 Ctrl+↵</button>
+                  <span class="tb-actions">
+                    <button id="file-btn" title="分块发送文件原始字节" data-i18n-title="log.file.title"><i data-icon="send-file" aria-hidden="true"></i><span class="btn-label" data-i18n="log.file">发文件</span></button>
+                    <input id="file-input" type="file" class="hidden" />
+                    <button id="capture-bin-btn" title="捕获接收数据为原始二进制（分块写临时目录，支持 G 级数据）" data-i18n-title="log.captureBin.title"><i data-icon="record" aria-hidden="true"></i><span class="btn-label" data-i18n="log.captureBin">捕获二进制</span></button>
+                    <button id="capture-log-btn" title="捕获接收日志为可读文本文件" data-i18n-title="log.captureLog.title"><i data-icon="log-capture" aria-hidden="true"></i><span class="btn-label" data-i18n="log.captureLog">捕获日志</span></button>
+                    <button id="send-btn" class="primary"><i data-icon="send" aria-hidden="true"></i><span class="btn-label" data-i18n="log.send.main">发送 Ctrl+Enter</span></button>
+                  </span>
                 </div>
               </div>
             </div>
             <aside id="rules-panel" class="hidden">
               <div class="ms-toolbar">
                 <span class="rowtag" data-i18n="rules.filter">过滤规则</span>
-                <button id="flt-add" data-i18n="common.add">＋ 添加</button>
+                <button id="flt-add"><i data-icon="add" aria-hidden="true"></i><span data-i18n="common.add">添加</span></button>
                 <span class="spacer"></span>
                 <button id="flt-clear" data-i18n="common.clear">清空</button>
-                <button id="rules-close" class="icon-btn" title="关闭面板" data-i18n-title="panel.close">✕</button>
+                <button id="rules-close" class="icon-btn close" title="关闭面板" data-i18n-title="panel.close"><i data-icon="close" aria-hidden="true"></i></button>
               </div>
-              <div id="flt-rows"></div>
+              <div id="flt-rows" data-i18n-empty="rules.filterEmpty"></div>
               <div class="ms-toolbar">
                 <label class="chk"><input id="color-master" type="checkbox" checked /><span data-i18n="rules.colorMaster">染色总开关</span></label>
                 <label class="chk"><input id="color-yield" type="checkbox" checked /><span data-i18n="rules.ansiYield">ANSI 让位</span></label>
               </div>
               <div class="ms-toolbar">
                 <span class="rowtag" data-i18n="rules.userColor">用户染色规则</span>
-                <button id="color-add" data-i18n="common.add">＋ 添加</button>
+                <button id="color-add"><i data-icon="add" aria-hidden="true"></i><span data-i18n="common.add">添加</span></button>
                 <span class="spacer"></span>
                 <button id="color-clear" data-i18n="common.clear">清空</button>
               </div>
-              <div id="color-rows"></div>
+              <div id="color-rows" data-i18n-empty="rules.colorEmpty"></div>
             </aside>
             <aside id="multistr-panel" class="hidden">
               <div class="ms-toolbar">
-                <button id="ms-add" data-i18n="common.add">＋ 添加</button>
+                <button id="ms-add"><i data-icon="add" aria-hidden="true"></i><span data-i18n="common.add">添加</span></button>
                 <label class="chk"><input id="ms-loop" type="checkbox" /><span data-i18n="multistr.loop">循环发送</span></label>
                 <span id="ms-status"></span>
                 <span class="spacer"></span>
                 <button id="ms-clear" data-i18n="common.clear">清空</button>
-                <button id="ms-close" class="icon-btn" title="关闭面板" data-i18n-title="panel.close">✕</button>
+                <button id="ms-close" class="icon-btn close" title="关闭面板" data-i18n-title="panel.close"><i data-icon="close" aria-hidden="true"></i></button>
               </div>
-              <div id="ms-rows"></div>
+              <div id="ms-rows" data-i18n-empty="multistr.empty"></div>
             </aside>
           </div>
         </section>
         <section id="page-plot" class="page hidden">
           <div id="plot-controls">
-            <span class="ctl"><span data-i18n="plot.format">格式</span> <div id="plot-fmt-dd" class="inline-dd"></div></span>
-            <span id="plot-ch-ctl">
-              <label><span data-i18n="plot.channels">通道数</span> <input id="plot-channels" type="number" min="1" max="32" value="1" /></label>
-              <span class="ctl"><span data-i18n="plot.dtype">类型</span> <div id="plot-dtype-dd" class="inline-dd"></div></span>
-              <span class="ctl"><span data-i18n="plot.endian">端序</span> <div id="plot-endian-dd" class="inline-dd"></div></span>
+            <span id="plot-mode" class="seg" role="group">
+              <button type="button" data-split="channel" title="来一行加一个点，波形随时间滚动" data-i18n-title="plot.mode.stream.title"><i data-icon="plot"></i><span data-i18n="plot.mode.stream">逐点</span></button>
+              <button type="button" data-split="package" title="一行就是一整组数据（FFT、一段采样…），新组整体替换旧组" data-i18n-title="plot.mode.package.title"><i data-icon="bars"></i><span data-i18n="plot.mode.package">分包</span></button>
             </span>
-            <label id="plot-ascii-ctl" class="hidden" title="列数由首行数据自动探测，列数变更自动跟随" data-i18n-title="plot.delimiter.title"><span data-i18n="plot.delimiter">分隔符</span> <input id="plot-delimiter" value="," size="3" /></label>
-            <span class="ctl" id="plot-asplit-ctl" title="分通道：第i列→第i通道；分包：整行=单通道样本序列，新行覆盖（如 FFT 数组打印）" data-i18n-title="plot.split.title"><span data-i18n="plot.split">拆分</span> <div id="plot-asplit-dd" class="inline-dd"></div></span>
-            <span id="plot-custom-ctl" class="hidden">
-              <label title="十六进制帧头，可含空格，如 AA BB" data-i18n-title="plot.frameHeader.title"><span data-i18n="plot.frameHeader">帧头(HEX)</span> <input id="plot-frame-header" value="AA BB" size="7" /></label>
-              <span class="ctl"><span data-i18n="plot.frameLen">帧长</span> <div id="plot-framelen-dd" class="inline-dd"></div></span>
-              <label id="plot-framelen-fixed" title="载荷总字节数（不含帧头/长度/校验字节）" data-i18n-title="plot.fixed.title"><span data-i18n="plot.fixed">定长</span> <input id="plot-frame-size" type="number" min="1" max="255" value="1" /></label>
-              <label class="chk" title="载荷逐字节累加和（低8位），附于帧尾" data-i18n-title="plot.checksum.title"><span data-i18n="plot.checksum">校验</span> <input id="plot-checksum" type="checkbox" /></label>
+            <span class="plot-tools">
+              <button type="button" id="plot-hold" class="plot-btn" title="冻结画面，后台继续采集（空格）" data-i18n-title="plot.hold.title"><i data-icon="pause"></i><i data-icon="play"></i></button>
+              <button type="button" id="plot-fit" class="plot-btn" title="看全部并恢复自动量程（F / 双击波形）" data-i18n-title="plot.fit.title"><i data-icon="fit"></i></button>
+              <button type="button" id="plot-measure-btn" class="plot-btn" title="A/B 测量光标（M）" data-i18n-title="plot.measure.title"><i data-icon="measure"></i></button>
+              <button type="button" id="plot-clear" class="plot-btn" title="清空波形" data-i18n-title="plot.clear.title"><i data-icon="trash"></i></button>
             </span>
+            <span class="ctl" id="plot-span-ctl" title="跟随最新数据时，画面里显示多少个点" data-i18n-title="plot.span.title"><span data-i18n="plot.span">窗口</span> <div id="plot-span-dd" class="inline-dd"></div></span>
             <span class="ctl"><span data-i18n="plot.view">显示</span> <div id="plot-view-dd" class="inline-dd"></div></span>
             <span class="ctl"><span data-i18n="plot.layout">布局</span> <div id="plot-layout-dd" class="inline-dd"></div></span>
             <span class="ctl"><span data-i18n="plot.yRange">Y轴范围</span> <div id="plot-yrange-dd" class="inline-dd"></div></span>
-            <span id="plot-ycustom-ctl" class="hidden">
+            <span id="plot-ycustom-ctl" class="ctl hidden">
               <input id="plot-ymin" type="number" value="-100" title="Y 最小值" data-i18n-title="plot.ymin.title" />
-              <span class="ctl">~</span>
+              <span>~</span>
               <input id="plot-ymax" type="number" value="100" title="Y 最大值" data-i18n-title="plot.ymax.title" />
             </span>
-            <label title="X 轴缓冲点数，改动即生效（会清空当前波形）" data-i18n-title="plot.buffer.title"><span data-i18n="plot.buffer">X轴点数</span> <input id="plot-buffer" type="number" min="100" max="1000000" step="100" value="10000" /></label>
-            <button id="plot-apply" data-i18n="common.apply">应用</button>
-            <span id="plot-info"></span>
+            <span id="plot-info"><span class="n"></span><button type="button" class="rate hidden" title="实测到达速率，点击用作采样率（横轴换算成秒）" data-i18n-title="plot.rate.title"></button></span>
+            <span class="plot-tools">
+              <button type="button" id="plot-settings-btn" class="plot-btn" title="解析与横轴设置" data-i18n-title="plot.settings.title"><i data-icon="sliders"></i><span data-i18n="plot.settings">解析设置</span><b id="plot-bad" class="hidden"></b></button>
+              <button type="button" id="plot-help-btn" class="plot-btn" title="操作说明" data-i18n-title="plot.help.title"><i data-icon="help"></i></button>
+              <button type="button" id="plot-side-btn" class="plot-btn" title="显示 / 隐藏通道面板" data-i18n-title="plot.side.title"><i data-icon="panel"></i></button>
+            </span>
           </div>
-          <div id="plot-chbar" class="hidden"></div>
-          <div id="plot-bars" class="hidden"></div>
-          <div id="plot-holder"></div>
+          <div id="plot-settings" class="hidden">
+            <div class="plot-set-row">
+              <span class="ctl"><span data-i18n="plot.format">格式</span> <div id="plot-fmt-dd" class="inline-dd"></div></span>
+              <span class="ctl" id="plot-ascii-ctl" title="自动：识别 = : 空格 逗号 分号 等常见写法；内容有歧义时再手动指定" data-i18n-title="plot.delimiter.title"><span data-i18n="plot.delimiter">分隔符</span> <div id="plot-delimiter-dd" class="inline-dd"></div></span>
+              <label id="plot-prefix-ctl" title="只解析以此开头的行，留空 = 全部" data-i18n-title="plot.prefix.title"><span data-i18n="plot.prefix">行前缀</span> <input id="plot-prefix" size="8" spellcheck="false" /></label>
+              <label id="plot-channels-ctl"><span data-i18n="plot.channels">通道数</span> <input id="plot-channels" type="number" min="1" max="32" value="1" /></label>
+              <span id="plot-bin-ctl" class="ctl-group">
+                <span class="ctl"><span data-i18n="plot.dtype">类型</span> <div id="plot-dtype-dd" class="inline-dd"></div></span>
+                <span class="ctl"><span data-i18n="plot.endian">端序</span> <div id="plot-endian-dd" class="inline-dd"></div></span>
+                <button type="button" id="plot-skip" class="plot-btn" title="波形错位（数值乱跳）时点一下：跳过 1 个字节重新对齐，直到波形正常" data-i18n-title="plot.skip.title"><span data-i18n="plot.skip">错开 1 字节</span></button>
+              </span>
+              <span id="plot-custom-ctl" class="ctl-group">
+                <label title="十六进制帧头，可含空格，如 AA BB" data-i18n-title="plot.frameHeader.title"><span data-i18n="plot.frameHeader">帧头(HEX)</span> <input id="plot-frame-header" value="AA BB" size="7" /></label>
+                <span class="ctl"><span data-i18n="plot.frameLen">帧长</span> <div id="plot-framelen-dd" class="inline-dd"></div></span>
+                <label id="plot-framelen-fixed" title="载荷总字节数（不含帧头/长度/校验字节），须为 通道数 × 类型字节数 的整数倍" data-i18n-title="plot.fixed.title"><span data-i18n="plot.fixed">定长</span> <input id="plot-frame-size" type="number" min="1" max="65535" value="2" /></label>
+                <label class="chk" title="载荷逐字节累加和（低8位），附于帧尾" data-i18n-title="plot.checksum.title"><span data-i18n="plot.checksum">校验</span> <input id="plot-checksum" type="checkbox" /></label>
+              </span>
+              <span id="plot-xstream-ctl" class="ctl-group">
+                <label title="填了采样率，横轴就按秒显示；留空按点数" data-i18n-title="plot.fs.title"><span data-i18n="plot.fs">采样率</span> <input id="plot-fs" type="number" min="0" step="any" /> Hz</label>
+                <label title="保留多少个点；改小会丢弃更早的数据" data-i18n-title="plot.buffer.title"><span data-i18n="plot.buffer">缓冲点数</span> <input id="plot-buffer" type="number" min="100" max="1000000" step="1000" value="100000" /></label>
+              </span>
+              <span id="plot-xpack-ctl" class="ctl-group">
+                <label title="组内第一个点的横坐标" data-i18n-title="plot.xstart.title"><span data-i18n="plot.xstart">X 起点</span> <input id="plot-xstart" type="number" step="any" value="0" /></label>
+                <label title="相邻两点的间隔，可写成除式。FFT 填 采样率/点数，例如 10000/1024" data-i18n-title="plot.xstep.title"><span data-i18n="plot.xstep">步进</span> <input id="plot-xstep" value="1" size="9" spellcheck="false" /></label>
+                <label><span data-i18n="plot.xunit">单位</span> <input id="plot-xunit" size="4" placeholder="Hz" spellcheck="false" /></label>
+              </span>
+            </div>
+            <div id="plot-preview" class="plot-set-row"></div>
+          </div>
+          <div id="plot-help" class="hidden"></div>
+          <div id="plot-main">
+            <div id="plot-stage">
+              <div id="plot-bars" class="hidden"></div>
+              <div id="plot-holder"></div>
+              <div id="plot-empty"><i data-icon="plot"></i><div class="msg"></div><code class="raw"></code></div>
+              <button type="button" id="plot-live" class="primary hidden"><i data-icon="live"></i><span></span></button>
+              <span id="plot-cursor"></span>
+            </div>
+            <aside id="plot-side"><div id="plot-chbar"></div></aside>
+          </div>
+          <div id="plot-measure" class="hidden"></div>
         </section>
         <section id="page-stats" class="page hidden">
-          <h3 data-i18n="stats.title">连接统计</h3>
-          <div id="stat-cards" class="cards"></div>
-          <h3 data-i18n="stats.channelsTitle">通道指标（来自绘图引擎）</h3>
-          <table id="ch-metrics"><thead><tr></tr></thead><tbody></tbody></table>
+          <div class="stats-body">
+            <h3 data-i18n="stats.title">连接统计</h3>
+            <div id="stat-cards" class="cards" data-i18n-empty="stats.connEmpty"></div>
+            <h3 data-i18n="stats.channelsTitle">通道指标（来自绘图引擎）</h3>
+            <div class="table-card">
+              <table id="ch-metrics"><thead><tr></tr></thead><tbody></tbody></table>
+              <div class="empty-state" data-i18n="stats.channelsEmpty">还没有通道数据。连接设备并收到可绘图的数据后，这里会列出每个通道的统计。</div>
+            </div>
+          </div>
         </section>
         <section id="page-flash" class="page hidden">
           <div class="flash-body">
@@ -219,7 +284,7 @@
               <div class="flash-field">
                 <span class="set-label" data-i18n="flash.probe">探针</span>
                 <div id="flash-probe-dd" class="flash-dd"></div>
-                <button id="flash-refresh-probes" title="刷新探针列表" data-i18n-title="refresh.probes">⟳</button>
+                <button id="flash-refresh-probes" title="刷新探针列表" data-i18n-title="refresh.probes" class="icon-btn"><i data-icon="refresh" aria-hidden="true"></i></button>
               </div>
               <div class="flash-field">
                 <span class="set-label" data-i18n="flash.chip">芯片</span>
@@ -228,7 +293,7 @@
               <div class="flash-field">
                 <span class="set-label" data-i18n="flash.firmware">固件</span>
                 <input id="flash-file-path" type="text" readonly data-i18n-placeholder="flash.file.placeholder" placeholder="选择 .elf / .hex / .bin / .uf2 固件" />
-                <button id="flash-browse" data-i18n="flash.browse">浏览…</button>
+                <button id="flash-browse"><i data-icon="folder" aria-hidden="true"></i><span class="btn-label" data-i18n="flash.browse">浏览…</span></button>
                 <input id="flash-file-input" type="file" class="hidden"
                   accept=".elf,.hex,.ihx,.bin,.uf2,.out,.axf" />
               </div>
@@ -238,11 +303,12 @@
               </div>
               <div class="flash-field">
                 <span class="set-label" data-i18n="flash.binBase">BIN 基址</span>
-                <input id="flash-bin-base" type="text" data-i18n-placeholder="flash.binBase.placeholder" placeholder="留空=目标默认起始地址" />
+                <input id="flash-bin-base" type="text" data-i18n-placeholder="flash.binBase.placeholder" placeholder="十六进制，留空=默认起始地址" />
               </div>
               <div class="flash-options">
                 <label class="chk"><input id="flash-verify" type="checkbox" checked /><span data-i18n="flash.verify">烧录后校验</span></label>
                 <label class="chk"><input id="flash-reset" type="checkbox" checked /><span data-i18n="flash.reset">烧录后复位</span></label>
+                <label class="chk" title="先擦除整片 Flash，连同 bootloader 和保存的参数。不勾选时只擦写固件覆盖到的扇区，其余内容保留" data-i18n-title="flash.chipErase.title"><input id="flash-chip-erase" type="checkbox" /><span data-i18n="flash.chipErase">整片擦除</span></label>
               </div>
               <div class="flash-actions">
                 <button id="flash-do" class="primary" data-i18n="flash.do">烧录</button>
@@ -286,7 +352,7 @@
             <p class="hint-p" data-i18n="settings.hint">设置即时生效并保存在浏览器本地。恢复默认可点击右上角按钮。</p>
             <div class="settings-grid">
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.windowCard">🪟 窗口设置</div>
+                <div class="set-card-head"><i data-icon="window" aria-hidden="true"></i><span data-i18n="settings.windowCard">窗口设置</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.rememberWindow">记忆窗口尺寸位置</span>
                   <label class="toggle-switch">
@@ -297,7 +363,7 @@
                 <div class="set-note" data-i18n="settings.rememberWindowNote">记住上次关闭时的窗口位置与尺寸，下次打开时自动还原。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.uiScaleCard">🔍 界面缩放</div>
+                <div class="set-card-head"><i data-icon="zoom-in" aria-hidden="true"></i><span data-i18n="settings.uiScaleCard">界面缩放</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.uiScale">缩放比例</span>
                   <select id="set-ui-scale">
@@ -311,39 +377,14 @@
                 </div>
                 <div class="set-note" data-i18n="settings.uiScaleNote">按比例整体缩放界面（等效 DPI 缩放）。100% 即相对当前窗体尺寸，设置即时生效。</div>
               </div>
-              <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.themeCard">🎨 配色</div>
-                <div class="set-field">
-                  <span class="set-label" data-i18n="settings.theme">配色方案</span>
-                  <select id="set-theme">
-                    <optgroup label="系统" data-i18n-label="settings.groupSystem">
-                      <option value="system" data-i18n="theme.system">跟随系统</option>
-                    </optgroup>
-                    <optgroup label="浅色" data-i18n-label="settings.groupLight">
-                      <option value="light" data-i18n="theme.light">浅色</option>
-                      <option value="solar-light" data-i18n="theme.solarLight">Solarized 浅色</option>
-                    </optgroup>
-                    <optgroup label="深色" data-i18n-label="settings.groupDark">
-                      <option value="dark" data-i18n="theme.dark">深色（默认）</option>
-                      <option value="midnight" data-i18n="theme.midnight">深色·午夜蓝</option>
-                      <option value="solar" data-i18n="theme.solar">深色·Solarized</option>
-                      <option value="oled" data-i18n="theme.oled">深色·OLED 纯黑</option>
-                      <option value="nord" data-i18n="theme.nord">深色·Nord</option>
-                      <option value="dracula" data-i18n="theme.dracula">深色·Dracula</option>
-                    </optgroup>
-                    <optgroup label="彩色" data-i18n-label="settings.groupColor">
-                      <option value="orange" data-i18n="theme.orange">橙色</option>
-                      <option value="red" data-i18n="theme.red">红色</option>
-                      <option value="green" data-i18n="theme.green">绿色</option>
-                      <option value="pink" data-i18n="theme.pink">粉色</option>
-                      <option value="purple" data-i18n="theme.purple">紫色</option>
-                    </optgroup>
-                  </select>
-                </div>
+              <div class="set-card wide">
+                <div class="set-card-head"><i data-icon="palette" aria-hidden="true"></i><span data-i18n="settings.themeCard">配色</span></div>
+                <!-- 色卡由 theme.ts 按主题清单生成 -->
+                <div id="set-theme" role="group"></div>
                 <div class="set-note" data-i18n="settings.themeNote">选择“跟随系统”时会根据操作系统的深色/浅色模式自动切换。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.chartCard">📊 图表导出</div>
+                <div class="set-card-head"><i data-icon="image" aria-hidden="true"></i><span data-i18n="settings.chartCard">图表导出</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.chartStyle">导出样式</span>
                   <select id="set-chart-style">
@@ -354,7 +395,7 @@
                 <div class="set-note" data-i18n="settings.chartStyleNote">控制右键复制/导出的图表图像风格。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.numFmtCard">🔢 数值显示</div>
+                <div class="set-card-head"><i data-icon="decimal" aria-hidden="true"></i><span data-i18n="settings.numFmtCard">数值显示</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.numFmtMode">统计表格式</span>
                   <select id="set-num-fmt-mode">
@@ -372,7 +413,7 @@
                 <div class="set-note" data-i18n="settings.numFmtNote">作用于统计页的通道指标表。自适应=常规量级固定 4 位小数、超大或超小值用科学计数法；固定有效位数按总位数算（万用表「6 位半」的 7 位显示即选 7 位）；科学计数法只调尾数小数位。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.captureLogFmtCard">📝 捕获日志格式</div>
+                <div class="set-card-head"><i data-icon="log-capture" aria-hidden="true"></i><span data-i18n="settings.captureLogFmtCard">捕获日志格式</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.captureLogFmt">保存格式</span>
                   <select id="set-capture-log-fmt">
@@ -385,7 +426,7 @@
                 <div class="set-note" data-i18n="settings.captureLogFmtNote">日志捕获每行的时间戳前缀。跟随页面=随当前标签页时间戳模式。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.explodeCard">💥 爆炸视图</div>
+                <div class="set-card-head"><i data-icon="tiles" aria-hidden="true"></i><span data-i18n="settings.explodeCard">爆炸视图</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.explodeType">显示页面</span>
                   <select id="set-explode-type">
@@ -401,10 +442,10 @@
                     <option value="dwindle" data-i18n="explode.layout.dwindle">斜向 (Dwindle)</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.explodeNote">顶栏右键 → 爆炸视图，平铺所有已连接会话；拖动会话标题可换位，Esc 或 ✕ 退出。</div>
+                <div class="set-note" data-i18n="settings.explodeNote">顶栏右键 → 爆炸视图，平铺所有已连接会话；拖动会话标题可换位，按 Esc 或右上角关闭按钮退出。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.langCard">🌐 语言</div>
+                <div class="set-card-head"><i data-icon="globe" aria-hidden="true"></i><span data-i18n="settings.langCard">语言</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.lang">界面语言</span>
                   <select id="set-lang">
@@ -415,7 +456,7 @@
                 <div class="set-note" data-i18n="settings.langNote">切换语言将刷新界面（标签页与设置会保留）。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.logCard">📄 收发区</div>
+                <div class="set-card-head"><i data-icon="transfer" aria-hidden="true"></i><span data-i18n="settings.logCard">收发区</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.logSize">字体大小</span>
                   <input id="set-log-size" type="number" min="9" max="28" step="0.5" />
@@ -446,7 +487,7 @@
                 <div class="set-note" data-i18n="settings.logDirMarkNote">在时间戳后标出 ← 接收 / → 发送。仅在开启「本地回显」时显示——回显关闭时日志里只有接收行，标记没有信息量。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head" data-i18n="settings.termCard">⌨️ 终端</div>
+                <div class="set-card-head"><i data-icon="terminal" aria-hidden="true"></i><span data-i18n="settings.termCard">终端</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.termSize">终端字号</span>
                   <input id="set-term-size" type="number" min="8" max="32" />
@@ -454,7 +495,7 @@
                 <div class="set-note" data-i18n="settings.termNote">xterm 终端模拟器的显示字号。</div>
               </div>
               <div class="set-card" id="set-mcp-card">
-                <div class="set-card-head" data-i18n="settings.mcpCard">🤖 AI 接入（MCP）</div>
+                <div class="set-card-head"><i data-icon="robot" aria-hidden="true"></i><span data-i18n="settings.mcpCard">AI 接入（MCP）</span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.mcpEnable">启用 MCP 服务</span>
                   <label class="toggle-switch">
@@ -477,9 +518,9 @@
                 <div class="set-note" data-i18n="settings.mcpNote">把端点加为 MCP 服务器，AI 助手即可列出串口、收发数据、烧录固件。服务只监听本机回环地址；环境变量 MAXCOM_MCP=off 可永久关闭。</div>
               </div>
               <div class="set-card set-about">
-                <div class="set-card-head" data-i18n="settings.aboutCard">🧑‍💻 关于</div>
+                <div class="set-card-head"><i data-icon="user" aria-hidden="true"></i><span data-i18n="settings.aboutCard">关于</span></div>
                 <div class="set-about-row">
-                  <span class="set-about-avatar">🐧</span>
+                  <span class="set-about-avatar"><i data-icon="penguin" aria-hidden="true"></i></span>
                   <div class="set-about-meta">
                     <div class="set-about-name">fangxx3863 <span class="set-about-badge" data-i18n="settings.aboutAuthor">作者</span></div>
                     <div class="set-about-note" data-i18n="settings.aboutNote">一站式串口 / 网络调试与数据可视化平台</div>
@@ -487,7 +528,7 @@
                 </div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.aboutGithub">GitHub</span>
-                  <a class="set-about-link" href="https://github.com/fangxx3863/FXX-MAXCOM" target="_blank" rel="noopener nofollow">FXX-MAXCOM ↗</a>
+                  <a class="set-about-link" href="https://github.com/fangxx3863/FXX-MAXCOM" target="_blank" rel="noopener nofollow"><span>FXX-MAXCOM</span><i data-icon="external" aria-hidden="true"></i></a>
                 </div>
                 <div class="set-note" data-i18n="settings.aboutHint">欢迎 Star / Issue，参与开源共建。</div>
               </div>
@@ -509,7 +550,7 @@
         <span id="explode-title" data-i18n="explode.title">爆炸视图</span>
         <span class="explode-spacer"></span>
         <span id="explode-hint" data-i18n="explode.hint"></span>
-        <button id="explode-close" title="退出爆炸视图 (Esc)" data-i18n-title="explode.close">✕</button>
+        <button id="explode-close" title="退出爆炸视图 (Esc)" data-i18n-title="explode.close"><i data-icon="close" aria-hidden="true"></i></button>
       </div>
       <div id="explode-grid"></div>
     </div>

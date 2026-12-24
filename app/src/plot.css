@@ -1,0 +1,187 @@
+/* 绘图页。工具条一行 → 解析设置（可折叠）→ 波形区 + 右侧通道面板 → 测量栏 */
+/* 小窗口里解析设置与操作说明都展开时放不下：整页可滚，图至少留 140px，不把状态栏挤出窗口 */
+#page-plot { position: relative; min-height: 0; overflow: hidden auto; }
+#plot-controls { gap: 6px 12px; }
+#plot-controls input[type="number"] { width: 72px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.seg button {
+  border: none; border-radius: 0; background: transparent; color: var(--fg-dim);
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px;
+}
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { color: var(--fg); background: var(--bg3); }
+.seg button.on { background: color-mix(in srgb, var(--accent) 20%, var(--bg2)); color: var(--fg); font-weight: 600; }
+.plot-tools { display: inline-flex; gap: 4px; }
+.plot-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; color: var(--fg-dim); min-height: 27px; }
+.plot-btn:hover { color: var(--fg); }
+.plot-btn.on, .plot-btn.held { color: var(--accent-text); border-color: var(--accent); }
+#plot-hold [data-icon="play"], #plot-hold.held [data-icon="pause"] { display: none; }
+#plot-hold.held [data-icon="play"] { display: inline-flex; }
+#plot-bad { background: var(--danger); color: #fff; font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 8px; }
+#plot-info { margin-left: auto; color: var(--fg-dim); display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#plot-info .rate { border: none; background: none; padding: 0; color: var(--fg-dim); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+#plot-info .rate:hover { color: var(--accent); }
+#plot-info .rate:disabled { text-decoration: none; cursor: default; color: var(--fg-dim); }
+
+#plot-settings, #plot-help { padding: 8px 10px; background: var(--bg2); border-bottom: 1px solid var(--border); }
+.plot-set-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.plot-set-row label, .plot-set-row .ctl { color: var(--fg-dim); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.plot-set-row .ctl-group { display: contents; }
+#plot-settings input:not([type="checkbox"]) {
+  background: var(--bg3); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; outline: none; font: inherit;
+}
+#plot-settings input[type="number"] { width: 88px; }
+#plot-settings input:focus { border-color: var(--accent); }
+#page-plot input.bad { border-color: var(--err) !important; }
+#plot-preview { margin-top: 8px; gap: 6px 8px; font-size: 12px; }
+#plot-preview:empty { display: none; }
+#plot-preview .k, #plot-preview .arrow { color: var(--fg-dim); }
+#plot-preview .raw {
+  max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: pre;
+  background: var(--bg3); border-radius: 4px; padding: 2px 7px; user-select: text;
+}
+#plot-preview .field { border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
+#plot-preview .why { color: var(--fg-dim); }
+#plot-preview .why.bad { color: var(--err); }
+#plot-help { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 6px 16px; color: var(--fg-dim); font-size: 12px; }
+#plot-help.hidden { display: none; }
+#plot-help kbd {
+  font: inherit; color: var(--fg); background: var(--bg3); border: 1px solid var(--border);
+  border-radius: 4px; padding: 0 6px; margin-right: 4px; white-space: nowrap;
+}
+
+/* ── 波形区 ── */
+#plot-main { flex: 1 0 0; min-height: 140px; display: flex; position: relative; }
+#plot-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#plot-holder { flex: 1; min-height: 0; padding: 8px; display: grid; gap: 6px; overflow: hidden auto; }
+.plot-cell { background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 2px; min-width: 0; min-height: 0; display: flex; }
+.plot-body { flex: 1; min-height: 0; min-width: 0; display: flex; gap: 6px; }
+/* 画布绝对定位：不参与格子的尺寸计算，窗口缩小时格子才能跟着缩 */
+.plot-canvas { flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; }
+.plot-canvas > .uplot { position: absolute; inset: 0; min-width: 0; }
+.plot-canvas .u-over { cursor: crosshair; }
+.plot-canvas .u-over.panning { cursor: grabbing; }
+.plot-axis-x { cursor: ew-resize; }
+.plot-axis-y { cursor: ns-resize; }
+.plot-canvas .u-cursor-x { border-right: 1px dashed var(--fg-dim); }
+.plot-canvas .u-cursor-y { border-bottom: 1px dashed var(--fg-dim); }
+.plot-tag {
+  position: absolute; left: calc(var(--plot-yw, 58px) + 4px); top: 1px; z-index: 3; pointer-events: none;
+  font-size: 12px; font-weight: 600; padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--bg2) 82%, transparent);
+  max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 通道色只用在圆点上：浅色主题里直接拿它写字对比度不够 */
+.plot-tag::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--c); }
+.plot-box { position: absolute; z-index: 4; pointer-events: none; background: color-mix(in srgb, var(--accent) 18%, transparent); border: 1px solid var(--accent); }
+.plot-cell .bar-side { flex: none; width: 84px; display: flex; flex-direction: column; }
+.plot-cell .bar-side .bar-meter { width: 100%; height: auto; flex: 1; min-height: 0; border: none; padding: 6px; }
+.plot-cell .bar-side .bar-track { min-height: 0; }
+#plot-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  color: var(--fg-dim); pointer-events: none; text-align: center; padding: 24px; --icon-size: 34px;
+}
+#plot-empty .raw { max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-size: 12px; }
+#plot-empty .raw:empty { display: none; }
+#plot-live {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 50px; z-index: 5; display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 999px; padding: 6px 14px; box-shadow: 0 2px 10px rgba(0, 0, 0, .35); font-variant-numeric: tabular-nums;
+}
+#plot-cursor { position: absolute; right: 24px; top: 11px; z-index: 5; pointer-events: none; font-size: 11.5px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+/* 波形右侧有柱状表时让开它 */
+.with-side-bars #plot-cursor { right: 114px; }
+#plot-measure {
+  flex: none; display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 12px; font-size: 12px;
+  background: var(--bg2); border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; user-select: text;
+}
+#plot-measure b { color: var(--fg-dim); font-weight: 600; margin-right: 2px; }
+
+/* ── 通道面板 ── */
+#plot-side { flex: none; width: 232px; overflow: hidden auto; background: var(--bg2); border-left: 1px solid var(--border); }
+#plot-main.side-flip #plot-side { display: none; }
+#plot-chbar { display: flex; flex-direction: column; }
+.ch-chip { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.ch-chip.off .ch-name, .ch-chip.off .ch-num, .ch-chip.off .ch-stats { opacity: .45; }
+.ch-row { display: flex; align-items: center; gap: 6px; }
+.ch-chip input[type="color"] { width: 16px; height: 16px; flex: none; padding: 0; border: none; border-radius: 4px; background: none; cursor: pointer; }
+.ch-chip input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.ch-chip input[type="color"]::-webkit-color-swatch { border: none; border-radius: 4px; }
+.ch-chip input[type="text"].ch-name {
+  flex: 1 1 0; min-width: 0; width: 0; background: transparent; color: var(--fg); border: 1px solid transparent; border-radius: 4px;
+  padding: 1px 4px; font: inherit; font-size: 12px; text-overflow: ellipsis; outline: none;
+}
+.ch-name::placeholder { color: var(--fg); opacity: 1; }
+.ch-chip input.ch-name:hover { border-color: var(--border); }
+.ch-chip input.ch-name:focus { border-color: var(--accent); background: var(--bg3); }
+.ch-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ch-val { font: 600 13px Consolas, "Cascadia Mono", monospace; }
+.ch-unit { color: var(--fg-dim); font-size: 11px; margin-left: 3px; }
+#plot-chbar.hovering .ch-val { color: var(--accent); }
+.ch-eye { display: inline-flex; cursor: pointer; color: var(--fg-dim); position: relative; --icon-size: 15px; }
+.ch-eye input[type="checkbox"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.ch-eye input[type="checkbox"]::before { display: none; }
+.ch-eye:focus-within { outline: 2px solid var(--accent); border-radius: 3px; }
+.ch-eye .icon-eye-off, .ch-chip.off .ch-eye .icon-eye { display: none; }
+.ch-chip.off .ch-eye .icon-eye-off { display: block; }
+.ch-more { border: none; background: none; padding: 0; color: var(--fg-dim); --icon-size: 14px; }
+.ch-more .icon { transition: transform .12s; }
+.ch-chip.open .ch-more .icon { transform: rotate(180deg); }
+.ch-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 10px; margin-top: 5px; font-size: 11px; }
+.ch-stats span { display: flex; justify-content: space-between; gap: 6px; min-width: 0; }
+.ch-stats i { font-style: normal; color: var(--fg-dim); }
+.ch-stats b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.ch-detail { display: none; }
+.ch-chip.open .ch-detail { display: block; }
+.ch-ios { display: flex; align-items: center; gap: 8px; margin-top: 7px; color: var(--fg-dim); font-size: 11.5px; }
+.ch-ios label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.ch-ios .ch-gain, .ch-ios .ch-off {
+  width: 46px; background: var(--bg3); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; outline: none; font-size: 11.5px;
+}
+.ch-ios input:focus { border-color: var(--accent); }
+.ch-axis input[type="checkbox"] { transform: scale(.75); transform-origin: right; }
+/* 峰值位置只对整组数据有意义（读 FFT 的主频） */
+.ch-stats .ch-peak { grid-column: 1 / -1; }
+#plot-main:not(.package) .ch-peak { display: none; }
+/* 右轴只对叠加图有意义 */
+#plot-main:not(.overlay) .ch-axis { display: none; }
+
+/* 窄屏：通道面板变成盖在波形上的抽屉，默认收起 */
+@media (max-width: 900px) {
+  #plot-side { display: none; position: absolute; right: 0; top: 0; bottom: 0; z-index: 6; box-shadow: -6px 0 18px rgba(0, 0, 0, .3); }
+  #plot-main.side-flip #plot-side { display: block; }
+  #plot-info { margin-left: 0; }
+}
+
+/* 垂直柱状表（Bar Process） */
+#plot-bars { display: flex; gap: 8px; padding: 8px 8px 0; flex: none; overflow-x: auto;
+  justify-content: safe center; }
+.bar-meter {
+  width: 84px; height: 190px; flex: none;
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px;
+}
+/* 纯柱状（无波形）模式：撑满剩余高度，表体加宽 */
+#plot-bars.full { flex: 1 1 0; min-height: 0; padding: 8px; }
+#plot-bars.full .bar-meter { height: auto; align-self: stretch; width: clamp(104px, 16vw, 190px); }
+.bar-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; }
+.bar-head > * { min-width: 0; }
+.bar-head .bar-swatch { flex: none; }
+.bar-swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.bar-track {
+  position: relative; flex: 1; min-height: 110px;
+  background: var(--bg3); border: 1px solid var(--border); border-radius: 5px;
+  overflow: hidden;
+}
+.bar-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 0%; opacity: 0.9; }
+.bar-val {
+  position: absolute; inset: 0; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  font: 600 12px Consolas, "Cascadia Mono", monospace;
+  color: var(--fg); text-shadow: 0 0 3px var(--bg2), 0 0 3px var(--bg2);
+  font-variant-numeric: tabular-nums;
+}
+.bar-range {
+  display: flex; justify-content: space-between; font-size: 10px;
+  color: var(--fg-dim); font-variant-numeric: tabular-nums;
+}

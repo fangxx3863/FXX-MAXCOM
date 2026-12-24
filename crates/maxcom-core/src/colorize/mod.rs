@@ -13,15 +13,16 @@ pub mod palette;
 
 use crate::ansistrip::{contains_ansi, strip_ansi};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// 染色段：文本 + 颜色标签（颜色名为字符串或 `#RRGGBB`，前端经 Palette/CSS 解析）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColoredSegment {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fg: Option<String>,
+    pub fg: Option<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bg: Option<String>,
+    pub bg: Option<Cow<'static, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
 }
@@ -38,8 +39,8 @@ impl ColoredSegment {
 
     pub fn colored(
         text: impl Into<String>,
-        fg: Option<String>,
-        bg: Option<String>,
+        fg: Option<Cow<'static, str>>,
+        bg: Option<Cow<'static, str>>,
         bold: bool,
     ) -> Self {
         Self {
@@ -101,8 +102,8 @@ impl Rule {
                     re.is_match(line).then(|| {
                         vec![ColoredSegment::colored(
                             line,
-                            Some(rule.color.clone()),
-                            rule.bg_color.clone(),
+                            Some(rule.color.clone().into()),
+                            rule.bg_color.clone().map(Into::into),
                             rule.bold,
                         )]
                     })
@@ -116,8 +117,8 @@ impl Rule {
                         }
                         segs.push(ColoredSegment::colored(
                             m.as_str(),
-                            Some(rule.color.clone()),
-                            rule.bg_color.clone(),
+                            Some(rule.color.clone().into()),
+                            rule.bg_color.clone().map(Into::into),
                             rule.bold,
                         ));
                         pos = m.end();
@@ -140,7 +141,10 @@ impl Rule {
 pub struct ColorizeEngine {
     pub master_enabled: bool,
     pub ansi_yield: bool,
+    with_builtins: bool,
     rules: Vec<Rule>,
+    /// `rules` 的下标，按优先级排好（同优先级按注册顺序）
+    order: Vec<usize>,
 }
 
 impl ColorizeEngine {
@@ -148,18 +152,11 @@ impl ColorizeEngine {
         let mut e = Self {
             master_enabled: true,
             ansi_yield: true,
+            with_builtins,
             rules: Vec::new(),
+            order: Vec::new(),
         };
-        if with_builtins {
-            for (name, priority, func) in builtin::BUILTIN_RULES {
-                e.rules.push(Rule {
-                    name: name.to_string(),
-                    priority,
-                    enabled: true,
-                    kind: RuleKind::Builtin { func },
-                });
-            }
-        }
+        e.reset();
         e
     }
 
@@ -184,6 +181,13 @@ impl ColorizeEngine {
                 kind: RuleKind::User(Box::new(rule), re),
             });
         }
+        self.sort();
+    }
+
+    fn sort(&mut self) {
+        let priority = |&i: &usize| self.rules[i].priority;
+        self.order = (0..self.rules.len()).collect();
+        (self.order).sort_by(|a, b| priority(a).total_cmp(&priority(b)));
     }
 
     /// 按规则名独立开关（INV-2）。
@@ -195,8 +199,20 @@ impl ColorizeEngine {
         }
     }
 
+    /// 清掉用户规则，内置规则恢复原样
     pub fn reset(&mut self) {
         self.rules.clear();
+        if self.with_builtins {
+            for (name, priority, func) in builtin::BUILTIN_RULES {
+                self.rules.push(Rule {
+                    name: name.to_string(),
+                    priority,
+                    enabled: true,
+                    kind: RuleKind::Builtin { func },
+                });
+            }
+        }
+        self.sort();
     }
 
     /// 对一行应用规则链，返回染色段。
@@ -218,15 +234,7 @@ impl ColorizeEngine {
 
     /// 应用规则链（稳定优先级排序，首次命中生效）。
     fn apply_rules(&self, line: &str) -> Vec<ColoredSegment> {
-        let mut order: Vec<usize> = (0..self.rules.len()).collect();
-        order.sort_by(|&a, &b| {
-            self.rules[a]
-                .priority
-                .total_cmp(&self.rules[b].priority)
-                .then(a.cmp(&b))
-        });
-        for i in order {
-            let rule = &self.rules[i];
+        for rule in self.order.iter().map(|&i| &self.rules[i]) {
             if !rule.enabled {
                 continue;
             }
@@ -343,6 +351,30 @@ mod tests {
         e.register(user("u0", r"^\[W\]", "line", "#00FF00", Some(0.0)));
         let segs = e.process_line("[W] careful");
         assert_eq!(segs[0].fg.as_deref(), Some("#00FF00"));
+    }
+
+    #[test]
+    fn reset_drops_user_rules_and_restores_builtins() {
+        let mut e = ColorizeEngine::new(true);
+        let red = |e: &ColorizeEngine| e.process_line("[E] x")[0].fg.clone();
+        let builtin = red(&e);
+        assert_eq!(builtin.as_deref(), Some("red"));
+        // 同名用户规则会顶掉内置规则
+        e.register(user(
+            builtin::BUILTIN_RULES[0].0,
+            "x",
+            "line",
+            "#010101",
+            None,
+        ));
+        e.register(user("u", "x", "line", "#020202", Some(0.0)));
+        assert_eq!(red(&e).as_deref(), Some("#020202"));
+        e.reset();
+        assert_eq!(red(&e), builtin);
+
+        let mut bare = ColorizeEngine::new(false);
+        bare.reset();
+        assert_eq!(red(&bare), None);
     }
 
     #[test]

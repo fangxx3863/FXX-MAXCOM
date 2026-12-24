@@ -16,24 +16,24 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 
 ## ✨ 功能
 
-- **⌨️ 终端（Terminal）** — 交互式终端，基于 xterm.js 的 ANSI 解析渲染，击键直传。
-- **📄 收发（Log View）** — 传统串口助手：时间戳（三格式）、自动染色、行过滤、HEX 显示、自动滚动、智能分包。
-- **📈 绘图（Plot）** — uPlot 驱动的实时波形，支持 Simple Binary / ASCII 解析。
-- **📊 统计（Stats）** — RX / TX / 速率与通道指标仪表盘。
-- **🔥 烧录（Flash）** — 探针 + 芯片的固件烧录（.elf / .hex / .bin / .uf2），可选烧录后校验 / 复位、烧录并打开 RTT。
-- **🧩 协议（Protocol）** — 插件式协议面板，当前内置 **Modbus RTU**（CAN 等可通过协议注册表扩展）。
-- **🧰 工具（Tools）** — 40+ 内嵌工程计算器（带手绘电路图、可点击的二进制码盘、KaTeX 公式渲染）：
+- **终端（Terminal）** — 交互式终端，基于 xterm.js 的 ANSI 解析渲染，击键直传。
+- **收发（Log View）** — 传统串口助手：时间戳（三格式）、自动染色、行过滤、HEX 显示、自动滚动、智能分包。
+- **绘图（Plot）** — 实时波形，滚轮 / 拖动缩放平移、冻结、双光标测量、CSV / PNG 导出。两种模式：**逐点**（来一条加一条）与**分包**（来一组整组重画，适合设备端算好的 FFT 等）。文本日志自动识别名称、数值与单位，也支持 Simple Binary 与自定义帧。
+- **统计（Stats）** — RX / TX / 速率与通道指标仪表盘。
+- **烧录（Flash）** — 探针 + 芯片的固件烧录（.elf / .hex / .bin / .uf2），可选烧录后校验 / 复位、烧录并打开 RTT。
+- **协议（Protocol）** — 插件式协议面板，当前内置 **Modbus RTU**（CAN 等可通过协议注册表扩展）。
+- **工具（Tools）** — 40+ 内嵌工程计算器（带手绘电路图、可点击的二进制码盘、KaTeX 公式渲染）：
   - 电路：555 定时器 / 衰减器（Pi / 桥T / 反射式 / T 型）/ 欧姆定律 / LED 限流 / 分压 / 分流 / RC 时间常数 / 电抗 / 滤波器 / 三相功率
   - 元器件：电阻色码 / 三位与 EIA-96 SMD 电阻 / SMD 电容 / 电容换算 / 串并联电阻电容 / 热敏电阻 NTC
   - 高频 PCB：走线阻抗 / 印制线宽度（IPC-2221）/ 频率波长 / 线径 AWG
   - 单位换算：长度 / 重量 / 体积 / 温度 / 压力 / 能量 / 功率 / 力 / 电感
-- **🤖 MCP（AI 接入）** — 内嵌 MCP 服务端（仅监听本机回环），把串口 / USB / HID / 探针枚举、会话收发、统计、固件烧录暴露为 MCP 工具，任意 MCP 客户端可直接驱动调试会话。
-- **🌐 双语界面** — 中 / 英界面语言切换，设置即时生效并持久化。
-- **🎨 多主题** — 跟随系统、浅色、深色、彩色，以及 Midnight / Solarized / OLED/ Nord / Dracula 等预设。
+- **MCP（AI 接入）** — 内嵌 MCP 服务端（仅监听本机回环），把串口 / USB / HID / 探针枚举、会话收发、统计、固件烧录暴露为 MCP 工具，任意 MCP 客户端可直接驱动调试会话。
+- **双语界面** — 中 / 英界面语言切换，设置即时生效并持久化。
+- **多主题** — 跟随系统、浅色、深色、彩色，共 23 套；点标题栏右侧的调色板图标即可切换，终端、波形、弹窗同步变色。
 
 ## 🖥 连接方式
 
-串口、TCP 客户端、UDP 客户端（更多协议持续接入中），支持 DTR / RTS / 自动重连等常用控制。
+串口、USB（WinUSB）、HID、TCP 客户端、UDP、Telnet、SSH、RTT（调试探针），支持 DTR / RTS / 自动重连等常用控制。
 
 ## 🤖 AI 接入（MCP）
 
@@ -41,7 +41,7 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 
 - **端点**：`http://127.0.0.1:8765/mcp`（Streamable HTTP）
 - **安全边界**：**只监听回环地址**，不对外网开放 —— 它能读写串口并烧录固件
-- **开关与端口**：设置页 →「🤖 AI 接入（MCP）」可随时开关、改监听端口并复制端点；
+- **开关与端口**：设置页 →「AI 接入（MCP）」可随时开关、改监听端口并复制端点；
   **端口被占用会自动 +1**（界面会提示实际端口，请按端点上显示的配置客户端）
 - **环境变量**：`MAXCOM_MCP=off` 强制关闭、`MAXCOM_MCP_PORT=9000` 锁定端口（两者均优先于界面）
 - **能力**（27 个工具）：列串口（含 VID/PID/序列号/厂商）、列 USB / HID / 探针 / 芯片、列出与查询会话、
@@ -133,24 +133,24 @@ MAXCOM is a cross-platform desktop tool for embedded and field debugging, with a
 
 ## ✨ Features
 
-- **⌨️ Terminal** — interactive terminal with xterm.js ANSI parsing/rendering and direct keystroke passthrough.
-- **📄 Log View** — classic serial assistant: timestamps (three formats), auto-coloring, line filtering, HEX display, auto-scroll, smart packet framing.
-- **📈 Plot** — uPlot-driven real-time waveform, supports Simple Binary / ASCII parsing.
-- **📊 Stats** — RX / TX / rate and channel-metric dashboard.
-- **🔥 Flash** — probe + chip firmware flashing (.elf / .hex / .bin / .uf2), optional verify / reset after flashing, and flash-and-open RTT.
-- **🧩 Protocol** — plugin-based protocol panel; currently ships with **Modbus RTU** (CAN and others extensible via the protocol registry).
-- **🧰 Tools** — 40+ embedded engineering calculators (hand-drawn circuit diagrams, clickable binary code wheels, KaTeX formula rendering):
+- **Terminal** — interactive terminal with xterm.js ANSI parsing/rendering and direct keystroke passthrough.
+- **Log View** — classic serial assistant: timestamps (three formats), auto-coloring, line filtering, HEX display, auto-scroll, smart packet framing.
+- **Plot** — real-time waveform with wheel / drag zoom and pan, freeze, two-cursor measurement and CSV / PNG export. Two modes: **Stream** (append each record) and **Package** (redraw a whole array at once, e.g. an FFT computed on the device). Text logs are parsed for names, values and units automatically; Simple Binary and custom frames are also supported.
+- **Stats** — RX / TX / rate and channel-metric dashboard.
+- **Flash** — probe + chip firmware flashing (.elf / .hex / .bin / .uf2), optional verify / reset after flashing, and flash-and-open RTT.
+- **Protocol** — plugin-based protocol panel; currently ships with **Modbus RTU** (CAN and others extensible via the protocol registry).
+- **Tools** — 40+ embedded engineering calculators (hand-drawn circuit diagrams, clickable binary code wheels, KaTeX formula rendering):
   - Circuit: 555 timer / attenuator (Pi / Bridged-T / Reflex / T) / Ohm's law / LED current limit / voltage divider / current divider / RC time constant / reactance / filter / three-phase power
   - Components: resistor color code / 3-digit and EIA-96 SMD resistors / SMD capacitors / capacitor conversion / series-parallel R-C / NTC thermistor
   - High-frequency PCB: trace impedance / conductor width (IPC-2221) / frequency-wavelength / wire gauge AWG
   - Unit conversion: length / weight / volume / temperature / pressure / energy / power / force / inductance
-- **🤖 MCP (AI access)** — built-in MCP server (loopback only) that exposes serial / USB / HID / probe enumeration, session I/O, stats and firmware flashing as MCP tools, so any MCP client can drive a live debugging session.
-- **🌐 Bilingual UI** — Chinese / English interface language toggle that applies instantly and persists.
-- **🎨 Multiple themes** — follow system, light, dark, colorful, plus Midnight / Solarized / OLED / Nord / Dracula presets.
+- **MCP (AI access)** — built-in MCP server (loopback only) that exposes serial / USB / HID / probe enumeration, session I/O, stats and firmware flashing as MCP tools, so any MCP client can drive a live debugging session.
+- **Bilingual UI** — Chinese / English interface language toggle that applies instantly and persists.
+- **Multiple themes** — follow system, light, dark, colorful, 23 in total; switch from the palette icon in the title bar, and the terminal, plots and pop-out windows follow.
 
 ## 🖥 Connections
 
-Serial, TCP client and UDP client (more protocols continually added), with common controls like DTR / RTS / auto-reconnect.
+Serial, USB (WinUSB), HID, TCP client, UDP, Telnet, SSH and RTT (debug probe), with common controls like DTR / RTS / auto-reconnect.
 
 ## 🤖 AI integration (MCP)
 
@@ -158,7 +158,7 @@ MAXCOM starts a **Model Context Protocol** server on launch, exposing its capabi
 
 - **Endpoint**: `http://127.0.0.1:8765/mcp` (Streamable HTTP)
 - **Security boundary**: **loopback only** — it can read/write serial ports and flash firmware
-- **Toggle & port**: Settings → "🤖 AI access (MCP)" switches it on/off, changes the listen port
+- **Toggle & port**: Settings → "AI access (MCP)" switches it on/off, changes the listen port
   and copies the endpoint; **a busy port is auto-incremented** (the UI shows the actual port —
   configure your client with that)
 - **Environment**: `MAXCOM_MCP=off` force-disables it and `MAXCOM_MCP_PORT=9000` pins the port

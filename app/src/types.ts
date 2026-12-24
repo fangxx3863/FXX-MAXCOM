@@ -9,12 +9,12 @@ export type ConnConfig =
   | { type: "tcp_client"; host: string; port: number }
   | { type: "udp_client"; host: string; port: number }
   | { type: "ssh"; host: string; port: number; username: string; password?: string; cols?: number; rows?: number }
-  | { type: "telnet"; host: string; port: number }
+  | { type: "telnet"; host: string; port: number; cols?: number; rows?: number }
   | { type: "rtt"; probe_selector: string; chip: string; up_channel: number; down_channel: number; rtt_address?: number | null }
-  // WinUSB/libusb 类原始 USB：interface=null 自动挑接口；out_ep/in_ep 0=自动
-  | { type: "winusb"; vid: number; pid: number; interface?: number | null; out_ep?: number; in_ep?: number }
-  // HID：serial 非空按序列号精确匹配；strip_report_id 默认剥 Report ID
-  | { type: "hid"; vid: number; pid: number; serial?: string | null; report_id?: number; strip_report_id?: boolean };
+  // WinUSB/libusb 类原始 USB：interface=null 自动挑接口；out_ep/in_ep 0=自动；serial 同 hid
+  | { type: "winusb"; vid: number; pid: number; interface?: number | null; out_ep?: number; in_ep?: number; serial?: string | null }
+  // HID：serial 非空按序列号精确匹配；interface / usage 区分复合设备的各部分，null = 第一个相符的
+  | { type: "hid"; vid: number; pid: number; serial?: string | null; report_id?: number; strip_report_id?: boolean; interface?: number | null; usage_page?: number | null; usage?: number | null };
 
 /** 枚举到的 USB 接口（winusb 设备下拉：选设备后选接口） */
 export interface UsbInterfaceInfo {
@@ -56,6 +56,8 @@ export interface FlashConfig {
   bin_base_address?: number | null;
   verify?: boolean;
   reset?: boolean;
+  /** 先擦除整片（连同 bootloader、参数区）；默认只擦固件覆盖到的扇区 */
+  chip_erase?: boolean;
 }
 
 /** 串口文件传输协议（烧录页 BL 交互，复用当前会话连接） */
@@ -121,6 +123,8 @@ export interface LogEntryDto {
    * 收发区据此在时间戳后标 ←/→ 区分两条来源（同一管线上跑的字节，不标就分不出来）。
    */
   dir?: "rx" | "tx";
+  /** 不为 0：不是数据，而是缺口——引擎来不及处理，此处跳过了这么多字节 */
+  skipped?: number;
 }
 
 export interface EntriesBatch {
@@ -151,6 +155,8 @@ export interface ConnState {
    * 因为连接可能是 MCP/AI 侧发起的，未必等于用户上次在下拉里的选择。
    */
   kind?: ConnKind;
+  /** 链路正常但需要用户知道的状况（目标停在断点、RTT 因烧录暂停等）；解除后随下一条状态消失 */
+  notice?: string;
 }
 
 /** 连接类型 = ConnConfig 的 `type` 判别值（与后端 `ConnConfig::kind()` 逐字一致） */
@@ -171,9 +177,10 @@ export type DataFormat =
   | { type: "simple_binary"; channel_count: number; dtype: DType; byte_order: "little" | "big" }
   | {
       type: "ascii_delimited";
+      /** 空或 auto = 自动识别 */
       delimiter: string;
       filter_prefix?: string;
-      /** 行内拆分：channel=第i列→第i通道（默认）；package=整行→单通道样本序列，新行覆盖 */
+      /** channel=逐点：每行给各通道追加一个点（默认）；package=分包：一行是一整组数据，整组替换 */
       split?: "channel" | "package";
       channel_count: number;
     }
@@ -199,12 +206,85 @@ export interface ChannelMetrics {
   max: number;
   peak_to_peak: number;
   rms: number;
+  /** 最小 / 最大值所在的绝对序号 */
+  min_at: number;
+  max_at: number;
+}
+
+/** 绘图视图查询：`last` 优先（0 = 全部），否则取绝对序号 [start, end) */
+export interface PlotViewQuery {
+  start?: number;
+  end?: number;
+  last?: number;
+  max_points: number;
+  /** 查冻结快照 */
+  held: boolean;
+  /** 上次相同查询得到的 [epoch, rev]；内容没变就只回 unchanged */
+  since?: [number, number];
+}
+
+export interface PlotChannelDto {
+  name: string;
+  unit: string;
+  last: number | null;
+  len: number;
+  /** 分包模式：已收到的组数 */
+  seq: number;
+}
+
+/** 最近一行的解析结果，供用户核对格式 */
+export interface PlotLinePreview {
+  raw: string;
+  fields: { name: string; value: number | null; unit: string }[];
+  accepted: boolean;
+  /** 未出图的原因代码，文案见 i18n 的 plot.reason.* */
+  reason: string | null;
+}
+
+/** 绘图视图：第 i 个点的绝对序号 = x0 + i * dx */
+export interface PlotViewDto {
+  package: boolean;
+  epoch: number;
+  rev: number;
+  unchanged: boolean;
+  held: boolean;
+  /** 冻结期间新到的样本（组）数 */
+  pending: number;
+  first: number;
+  head: number;
+  start: number;
+  end: number;
+  /** 抽稀桶大小，1 = 原始样本 */
+  bucket: number;
+  x0: number;
+  dx: number;
+  capacity: number;
+  errors: number;
+  /** 来不及解析而跳过的字节数 */
+  skipped?: number;
+  config_error: string | null;
+  channels: PlotChannelDto[];
+  series: (number | null)[][];
+  metrics: (ChannelMetrics | null)[];
+  preview: PlotLinePreview | null;
+}
+
+export interface PlotCsvQuery {
+  start?: number;
+  end?: number;
+  held: boolean;
+  /** 空 = 全部通道 */
+  channels: number[];
+  /** 非空时多输出一列换算后的横坐标 */
+  x_name?: string;
+  x_start?: number;
+  x_step?: number;
 }
 
 export interface PlotSnapshotDto {
   channel_count: number;
   total_points: number;
-  series: number[][];
+  series: (number | null)[][];
   metrics: (ChannelMetrics | null)[];
   /** ASCII 表头智能识别的通道名（无表头为空，回退 CHn） */
   channel_names?: string[];
