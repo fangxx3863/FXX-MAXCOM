@@ -94,7 +94,21 @@ export class MockPlot {
     this.live.rev++;
   }
 
+  /** 刚清空的波形，供撤销 */
+  private cleared: Wave | null = null;
+
+  undoClear(): boolean {
+    const was = this.cleared;
+    if (!was) return false;
+    this.cleared = null;
+    if (!was.package) was.data.forEach((d, i) => d.push(...this.live.data[i]));
+    this.live = { ...was, epoch: this.live.epoch + 1 };
+    this.held = null;
+    return true;
+  }
+
   clear() {
+    if (this.head) this.cleared = this.live;
     this.live = this.fresh(this.live.package, this.live.epoch);
     this.held = null;
     this.started = 0;

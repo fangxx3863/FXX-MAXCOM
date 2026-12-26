@@ -4,6 +4,7 @@
 //    桌面 UA（不设 data-platform=mobile）永不触发，窗口拉小/DPI 缩放都不会吃掉顶部标题栏；基础 #topbar 可换行。
 //  - 部分C（关于页外链）：document 级委托点击拦截 https 链接（preventDefault），非 Tauri 下走 window.open。
 // 验证思路：eval 构建产物（同 logview-hex-rules-test.mjs 部分A 的桩）；CSS/门控是对构建产物做静态断言。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -15,11 +16,11 @@ const check = (name, cond) => {
 };
 
 const SETTINGS_KEY = "maxcom.settings";
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
-const findBundle = () => readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
+const findBundle = () => readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
 const readBundle = () => {
   const asset = findBundle();
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
@@ -80,8 +81,8 @@ function ruleBlocks(css) {
   return out;
 }
 function partB() {
-  const cssFile = join("dist/assets", readdirSync("dist/assets").find((f) => f.endsWith(".css")));
-  const css = readFileSync(cssFile, "utf8");
+  if (!OLD) return; // 手机排法只有旧界面有
+  const css = readFileSync("src/styles.css", "utf8").replace(/\/\*[^]*?\*\/|"/g, "");
   const rules = ruleBlocks(css);
 
   const findDisplayNone = (targetSel) => rules.filter(
@@ -106,7 +107,7 @@ function partC() {
   if (w.__MAXCOM_READY__ !== true) { console.error("✗ 前端初始化未完成(部分C)"); return; }
   const opened = [];
   w.open = (url, target, features) => { opened.push({ url, target, features }); return null; };
-  const link = w.document.querySelector(".session-ui a.set-about-link");
+  const link = w.document.querySelector(".session-ui a[href*='github.com']");
   if (!link) { console.error("✗ 未找到关于页外链(部分C)"); return; }
   link.dispatchEvent(new w.Event("click", { bubbles: true, cancelable: true }));
   check("点击 GitHub 链接 → 走 window.open(非 Tauri 路径)", opened.length === 1 && opened[0].url === link.href);

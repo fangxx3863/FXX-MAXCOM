@@ -12,10 +12,13 @@
 import type { SessionApi } from "../api";
 import { t } from "../i18n";
 import { ModbusPanel } from "./protocol-modbus";
+import type { ModbusView } from "../desk/modbus";
 
 export interface ProtoCtx {
   api: SessionApi;
   getConnected: () => boolean;
+  /** 新界面：Modbus 换成一张表，收发缓冲区在右栏（scope 是整个会话） */
+  desk?: { modbus: ModbusView; scope: HTMLElement };
 }
 
 export interface ProtoController {
@@ -58,7 +61,7 @@ export class ProtocolPage {
   private mounted = new Map<string, ProtoController>();
   private pendingSnap: Record<string, string> | null = null;
 
-  constructor(root: HTMLElement, api: SessionApi, getConnected: () => boolean) {
+  constructor(root: HTMLElement, api: SessionApi, getConnected: () => boolean, private desk?: ProtoCtx["desk"]) {
     this.root = root;
     this.api = api;
     this.getConnected = getConnected;
@@ -74,10 +77,10 @@ export class ProtocolPage {
   private build(): void {
     this.root.innerHTML = `
       <div class="proto-page">
-        <div class="proto-tabs">
+        <div class="proto-tabs${this.desk ? " hidden" : ""}">
           ${PROTOCOLS.map((p) => `<button class="proto-tab" data-proto="${p.id}">${p.label()}</button>`).join("")}
         </div>
-        <div class="proto-status"><span class="dot off" id="proto-dot"></span><span id="proto-status"></span></div>
+        <div class="proto-status${this.desk ? " hidden" : ""}"><span class="dot off" id="proto-dot"></span><span id="proto-status"></span></div>
         <div class="proto-stack">
           ${PROTOCOLS.map((p) => `<div class="proto-panel hidden" data-panel="${p.id}"></div>`).join("")}
         </div>
@@ -113,7 +116,7 @@ export class ProtocolPage {
     if (!ctrl) {
       const def = PROTOCOLS.find((p) => p.id === id)!;
       const host = this.stackEl.querySelector<HTMLElement>(`[data-panel="${id}"]`)!;
-      ctrl = def.build(host, { api: this.api, getConnected: this.getConnected });
+      ctrl = def.build(host, { api: this.api, getConnected: this.getConnected, desk: this.desk });
       this.mounted.set(id, ctrl);
       ctrl.setConnected?.(this.getConnected());
       // 若已有快照（applySnapshot 早于本次挂载），回放该协议子集
@@ -153,7 +156,7 @@ export class ProtocolPage {
   applySnapshot(snap: Record<string, string>): void {
     this.pendingSnap = snap;
     const act = snap["__active"];
-    if (act && act !== this.activeId && PROTOCOLS.some((p) => p.id === act)) this.select(act);
+    if (act && !this.desk && act !== this.activeId && PROTOCOLS.some((p) => p.id === act)) this.select(act);
     for (const [id, ctrl] of this.mounted) ctrl.applySnapshot?.(this.subsetFor(id, snap));
   }
 }

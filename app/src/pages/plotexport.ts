@@ -170,11 +170,13 @@ function drawBarSide(ctx: CanvasRenderingContext2D, side: HTMLElement, cellRect:
 
 /** 把图表格子（标题 + 画布 + 图例标签）合成为一张 PNG。画布在调用时就同步拷走，之后可以立即重画 */
 export async function composePng(
-  cell: HTMLElement,
-  series: { label: string; color: string }[],
+  charts: { cell: HTMLElement; series: { label: string; color: string }[] }[],
 ): Promise<Blob | null> {
-  const rect = cell.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
+  // 各图按屏幕上的相对位置贴到一张上
+  const rects = charts.map((c) => c.cell.getBoundingClientRect());
+  const [x0, y0] = [Math.min(...rects.map((r) => r.left)), Math.min(...rects.map((r) => r.top))];
+  const rect = new DOMRect(x0, y0, Math.max(...rects.map((r) => r.right)) - x0, Math.max(...rects.map((r) => r.bottom)) - y0);
+  if (!(rect.width > 0 && rect.height > 0)) return null;
   const cv = document.createElement("canvas");
   // 按屏幕像素密度出图，高分屏上导出的字和线才不糊
   const k = Math.max(1, devicePixelRatio || 1);
@@ -185,6 +187,22 @@ export async function composePng(
   const pal = getExportPalette();
   ctx.fillStyle = pal.bg; // 与主题底色一致（paper 为白）
   ctx.fillRect(0, 0, rect.width, rect.height);
+  charts.forEach(({ cell, series }, i) => {
+    ctx.save();
+    ctx.translate(rects[i].left - x0, rects[i].top - y0);
+    drawChart(ctx, cell, series, rects[i], pal);
+    ctx.restore();
+  });
+  return await new Promise<Blob | null>((res) => cv.toBlob(res, "image/png"));
+}
+
+function drawChart(
+  ctx: CanvasRenderingContext2D,
+  cell: HTMLElement,
+  series: { label: string; color: string }[],
+  rect: DOMRect,
+  pal: ReturnType<typeof getExportPalette>,
+) {
   // 画布逐个按位置贴上
   cell.querySelectorAll("canvas").forEach((c) => {
     const r = c.getBoundingClientRect();
@@ -208,7 +226,6 @@ export async function composePng(
     lx += 21 + ctx.measureText(s.label).width + 18;
     if (lx > rect.width - 60) break; // 放不下就截断
   }
-  return await new Promise<Blob | null>((res) => cv.toBlob(res, "image/png"));
 }
 
 export function downloadBlob(blob: Blob, name: string) {

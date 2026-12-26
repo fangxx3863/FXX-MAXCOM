@@ -9,6 +9,7 @@
 // （新行一到就又贴上了），用户现场正是"数据一停、视图就露馅"——那才是必须断言的状态。
 //
 // 为什么必须真实浏览器：jsdom 不做布局、也没有 display:none 的滚动几何语义，桩不出来。
+import { DIST, OLD } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -20,7 +21,7 @@ const check = (name, cond, extra = "") => {
   cond ? pass++ : fail++;
 };
 
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
   ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json",
@@ -52,7 +53,7 @@ try {
   }
 }
 
-const page = await browser.newPage({ viewport: { width: 1000, height: 760 } });
+const page = await browser.newPage({ viewport: { width: 1000, height: OLD ? 760 : 420 } /* 新界面一屏行数多，窗口矮一点才滚得起来 */ });
 const pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(e.message));
 await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
@@ -87,7 +88,7 @@ const lastLineVisible = (m) => m.lastBottom !== null && m.lastBottom <= m.ch + 1
 const clickPage = (id) =>
   page.evaluate((id) => {
     document
-      .querySelector(`.session-ui:not(.hidden-session) #sidebar button[data-page='${id}']`)
+      .querySelector(`.session-ui:not(.hidden-session) [data-page='${id}']`)
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
   }, id);
 const setSticky = (on) =>

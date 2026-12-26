@@ -1,5 +1,5 @@
-// 主题清单：主窗口、置顶弹窗、切换面板共用这一份。颜色只写在 styles.css 的 [data-theme] 块里，
-// 这里不抄色值；加主题 = 这里加一行 + styles.css 加一块 + i18n 加名字。
+// 主题清单：主窗口、置顶弹窗、切换面板共用这一份。颜色只写在 colors.css 的 [data-theme] 块里，
+// 这里不抄色值；加主题 = 这里加一行 + colors.css 加一块 + i18n 加名字。
 import { t } from "./i18n";
 import { iconEl } from "./icons";
 import { cssVar } from "./cssvar";
@@ -70,6 +70,7 @@ export interface TerminalTheme {
   foreground: string;
   cursor: string;
   selectionBackground: string;
+  overviewRulerBorder: string;
 }
 
 /** 终端画在画布上吃不到 CSS，从当前主题的变量取色 */
@@ -81,6 +82,7 @@ export function terminalTheme(): TerminalTheme {
     cursor: cssVar("--accent") || "#4da3ff",
     // xterm 默认用三成透明的白色，浅色主题下选中了也看不出来
     selectionBackground: fg + "40",
+    overviewRulerBorder: "#00000000", // 不设会在滚动条旁画一条前景色的竖线
   };
 }
 

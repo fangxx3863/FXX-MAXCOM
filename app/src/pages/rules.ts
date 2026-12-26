@@ -48,6 +48,8 @@ export class RulesPanel {
     private api: SessionApi,
     initial: Partial<RulesSnapshot>,
     private onChange: () => void,
+    /** 清空了规则：n 条，undo 放回来 */
+    private onCleared?: (n: number, undo: () => void) => void,
   ) {
     this.filters = initial.filters ?? [];
     this.colors = initial.colors ?? [];
@@ -59,11 +61,11 @@ export class RulesPanel {
     this.filterRows = q("#flt-rows");
     this.colorRows = q("#color-rows");
 
-    q<HTMLButtonElement>("#toggle-rules").addEventListener("click", () => {
+    q<HTMLButtonElement>("#toggle-rules")?.addEventListener("click", () => {
       this.panel.classList.toggle("hidden");
     });
     // 面板内关闭按钮
-    q<HTMLButtonElement>("#rules-close").addEventListener("click", () => {
+    q<HTMLButtonElement>("#rules-close")?.addEventListener("click", () => {
       this.panel.classList.add("hidden");
     });
 
@@ -86,9 +88,14 @@ export class RulesPanel {
       this.changed();
     });
     q<HTMLButtonElement>("#flt-clear").addEventListener("click", () => {
-      this.filters = [];
-      this.renderFilters();
-      this.changed();
+      const was = this.filters;
+      const put = (l: FilterRuleUi[]) => {
+        this.filters = l;
+        this.renderFilters();
+        this.changed();
+      };
+      put([]);
+      if (was.length) this.onCleared?.(was.length, () => put([...was, ...this.filters]));
     });
     q<HTMLButtonElement>("#color-add").addEventListener("click", () => {
       this.colors.push({
@@ -103,9 +110,14 @@ export class RulesPanel {
       this.changed();
     });
     q<HTMLButtonElement>("#color-clear").addEventListener("click", () => {
-      this.colors = [];
-      this.renderColors();
-      this.changed();
+      const was = this.colors;
+      const put = (l: ColorRuleUi[]) => {
+        this.colors = l;
+        this.renderColors();
+        this.changed();
+      };
+      put([]);
+      if (was.length) this.onCleared?.(was.length, () => put([...was, ...this.colors]));
     });
 
     this.renderFilters();

@@ -10,6 +10,7 @@
 //
 // 验证思路：eval 构建产物 + 演示后端（mock 握手 350ms 便于观察中间态），
 // 用 window.__maxcomMockState 注入 reconnecting / failed 状态覆盖分支。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -22,11 +23,11 @@ const check = (name, cond) => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
-const findBundle = () => readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
+const findBundle = () => readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
 const readBundle = () => {
   const asset = findBundle();
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };

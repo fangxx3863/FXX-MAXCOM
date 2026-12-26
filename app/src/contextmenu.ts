@@ -2,6 +2,7 @@
 // Shift+右键 不拦截，保留原生菜单用于调试。
 import { t } from "./i18n";
 import { iconEl, type IconName } from "./icons";
+import { DESK } from "./skin";
 import { viewH, viewW } from "./viewport";
 
 export interface CtxItem {
@@ -12,6 +13,10 @@ export interface CtxItem {
   sep?: boolean;
   enabled?: boolean;
   hint?: string;
+  /** 当前选中的一项（新界面用它代替下拉） */
+  ticked?: boolean;
+  /** 会丢东西的动作 */
+  danger?: boolean;
   action?: () => void;
 }
 
@@ -47,7 +52,7 @@ export function openContextMenu(items: CtxItem[], x: number, y: number): void {
   if (!usable.length) return;
   el = document.createElement("div");
   el.className = "ctx-menu";
-  const withIcons = usable.some((it) => it.icon);
+  const withIcons = !DESK && usable.some((it) => it.icon); // 新界面的菜单只有文字，看着整齐
   for (const it of usable) {
     if (it.sep) {
       const s = document.createElement("div");
@@ -56,7 +61,7 @@ export function openContextMenu(items: CtxItem[], x: number, y: number): void {
       continue;
     }
     const b = document.createElement("div");
-    b.className = "ctx-item" + (it.enabled === false ? " disabled" : "");
+    b.className = "ctx-item" + (it.enabled === false ? " disabled" : "") + (it.ticked ? " ticked" : "") + (it.danger ? " red" : "");
     if (withIcons) {
       const slot = document.createElement("span");
       slot.className = "ctx-icon";

@@ -443,6 +443,12 @@ pub async fn plot_clear(session: String, state: State<'_, AppState>) -> Result<(
     plot_job(session, state, |m| m.plot_clear()).await
 }
 
+/// 撤销清空波形；撤不回来（过了时限、换过格式）返回 false
+#[tauri::command]
+pub async fn plot_undo_clear(session: String, state: State<'_, AppState>) -> Result<bool, String> {
+    plot_job(session, state, |m| m.plot_undo_clear()).await
+}
+
 /// 无帧头的二进制格式错位时跳过 1 字节重新对齐
 #[tauri::command]
 pub async fn plot_skip_byte(session: String, state: State<'_, AppState>) -> Result<(), String> {

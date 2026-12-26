@@ -8,6 +8,7 @@
 //
 // 历史背景：早先实现曾用 xterm 的 attachCustomKeyEventHandler 抢占 Ctrl+F 并隐藏查找条，
 //   这会吃掉远端按键且不符合「常驻可见」的要求，已改掉（见 terminal.ts 构造器注释）。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -17,10 +18,10 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 const readBundle = () => {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
@@ -58,19 +59,17 @@ const switchTo = (w, page) => {
   check("终端：初始化完成", w.__MAXCOM_READY__ === true);
   const s = active(w);
 
+  // 旧界面在终端工具条右端，新界面在顶条里
   const bar = s.querySelector(".term-bar");
-  check("终端：工具条 .term-bar 存在", !!bar);
+  if (OLD) check("终端：工具条存在", !!bar);
 
-  const find = s.querySelector("#term-find");
-  check("终端：查找条 #term-find 存在", !!find);
+  const find = s.querySelector(OLD ? "#term-find" : "#d-term-find");
+  check("终端：查找条存在", !!find);
   check("终端：查找条**常驻可见**（无 hidden 类）", !!find && !find.classList.contains("hidden"));
   check("终端：查找输入框存在", !!s.querySelector("#term-find-input"));
   check("终端：计数节点存在且初始为无命中", (s.querySelector("#term-find-count")?.textContent || "").length > 0);
-
-  // 查找条必须是工具条的直接子节点，且排在「本地回显 / 清屏」之后（即右端）
-  const kids = [...(bar?.children || [])];
-  check("终端：查找条在工具条内、位于最后（右端）", kids[kids.length - 1]?.id === "term-find");
-  check("终端：工具条仍保留本地回显与清屏（查找条不挤掉它们）", kids.length >= 3);
+  check("终端：查找条不挤掉本地回显与清屏", (OLD ? bar.children.length >= 3 : ["#d-term-echo input", "#d-term-clear button"].every((q) => s.querySelector(q))));
+  if (OLD) check("终端：查找条在工具条最后（右端）", bar.lastElementChild === find);
 
   // 查找条不应依赖任何快捷键才出现
   check("终端：加载即渲染查找条，无需 Ctrl+F", !!find && !find.classList.contains("hidden"));
@@ -89,7 +88,7 @@ const switchTo = (w, page) => {
   const evT = new w.KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
   w.document.dispatchEvent(evT);
   check("Ctrl+F：终端页**不拦截**（放行给远端）", evT.defaultPrevented === false);
-  check("Ctrl+F：终端页不打开收发页查找栏", s.querySelector("#find-bar")?.classList.contains("hidden") === true);
+  check("Ctrl+F：终端页不打开收发页查找栏", OLD ? s.querySelector("#find-bar")?.classList.contains("hidden") === true : w.document.activeElement !== s.querySelector("#find-input"));
 
   // 回收发页：应拦截并打开自绘查找栏
   switchTo(w, "logview");
@@ -97,7 +96,7 @@ const switchTo = (w, page) => {
   const evL = new w.KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
   w.document.dispatchEvent(evL);
   check("Ctrl+F：收发页**拦截**（拦下 WebView2 内建查找条）", evL.defaultPrevented === true);
-  check("Ctrl+F：收发页打开自绘查找栏", s.querySelector("#find-bar")?.classList.contains("hidden") === false);
+  check("Ctrl+F：收发页打开自绘查找栏", OLD ? s.querySelector("#find-bar")?.classList.contains("hidden") === false : w.document.activeElement === s.querySelector("#find-input"));
 
   for (const e of errors) console.error("  jsdom error:", e);
 }
@@ -127,7 +126,7 @@ const switchTo = (w, page) => {
   input.dispatchEvent(new w.Event("input", { bubbles: true }));
   input.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   check("终端查找：Esc 清空输入框", input.value === "");
-  check("终端查找：Esc 后查找条仍常驻可见", !s.querySelector("#term-find").classList.contains("hidden"));
+  check("终端查找：Esc 后查找条仍常驻可见", !s.querySelector(OLD ? "#term-find" : "#d-term-find").classList.contains("hidden"));
 
   for (const e of errors) console.error("  jsdom error:", e);
 }

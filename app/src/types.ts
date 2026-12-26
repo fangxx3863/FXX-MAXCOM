@@ -169,6 +169,8 @@ export interface StatsSnapshot {
   tx_rate_kbs: number;
   crc_errors: number;
   frame_errors: number;
+  /** 被过滤规则藏掉的行数 */
+  filtered_lines: number;
 }
 
 export type DType = "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64" | "float32" | "float64";

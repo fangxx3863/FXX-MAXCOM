@@ -1,6 +1,6 @@
 // 置顶弹出接收窗口（popup.html 独立入口）：仅渲染某会话的收发/终端接收区，实时镜像。
 // 由主窗口菜单「弹出并顶置接收窗口」创建（win11 任务管理器双击弹出风格）。
-import "./styles.css";
+import { DESK } from "./skin"; // 小窗跟随主窗口用的那种界面
 import { IS_TAURI, makeApi, onEntries, onRaw, onState } from "./api";
 import { LogViewPage } from "./pages/logview";
 import { TerminalPage } from "./pages/terminal";
@@ -88,7 +88,7 @@ if (!session) {
     view.id = "log-view";
     view.tabIndex = 0; // 点过之后翻页键才归它；清空后内容不足一屏时浏览器自带的可聚焦会失效
     root.append(bar, view);
-    const page = new LogViewPage(view, { autoscroll: auto, getTsMode: () => "none" });
+    const page = new LogViewPage(view, { autoscroll: auto, getTsMode: () => "none", lineHeight: DESK ? 1.2 : undefined });
     clearBtn.addEventListener("click", () => page.clear());
     onEntries((e) => {
       if (e.session === session) page.append(e.batch, e.skipped);

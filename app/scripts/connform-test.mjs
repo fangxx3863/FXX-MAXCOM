@@ -4,6 +4,7 @@
 //    此前 RTT 地址走 `Number(raw) || 0`："20000000" 被当成十进制，填错则变成地址 0 照样去连。
 //  - 部分B（真实表单）：jsdom 里 eval 构建产物，切换连接类型 / 点连接，断言端口框与提示。
 //    只测纯函数会漏掉「规则没接到输入框上」这类断链。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,10 +131,10 @@ async function partA() {
 }
 
 // ───────────────────────── 部分B：真实表单 ─────────────────────────
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 const readBundle = () => {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
@@ -160,6 +161,8 @@ function boot(tabs) {
     new Proxy({}, { get: (_, k) => (k === "canvas" ? { width: 300, height: 150 } : noop) });
   const alerts = [];
   w.alert = (m) => alerts.push(String(m));
+  // 新界面不弹框，写在左栏连接参数下面
+  const said = () => !OLD && w.document.querySelector(".session-ui:not(.hidden-session) #send-hint").textContent;
   if (tabs) w.localStorage.setItem("maxcom.tabs.v2", tabs);
   w.eval(readBundle());
   const q = (sel) => w.document.querySelector(".session-ui:not(.hidden-session)").querySelector(sel);
@@ -173,14 +176,16 @@ function boot(tabs) {
     label: () => q("#conn-label").textContent,
     busy: () => q("#connect-btn").classList.contains("busy"),
     connect: async () => {
+      const before = said();
       click(q("#connect-btn"));
       await sleep(30);
+      if (said() && said() !== before) alerts.push(said());
     },
     /** 点真实下拉选择连接类型（顶栏第一个下拉） */
     pick(kind) {
-      const dd = q("#topbar .dd");
+      const dd = q(OLD ? "#topbar .dd" : ".f-kind .dd");
       click(dd.querySelector(".dd-face"));
-      click(dd.querySelectorAll(".dd-item")[KINDS.indexOf(kind)]);
+      click(w.document.querySelectorAll(".dd-popup:not(.hidden) .dd-item")[KINDS.indexOf(kind)]);
     },
     type(sel, v) {
       q(sel).value = v;
@@ -265,10 +270,15 @@ async function partB() {
   await sleep(30);
   eq("波特率没变：不重连", drops, 0);
   ev(baud, "focus");
-  const item = [...baud.closest(".dd").querySelectorAll(".dd-item")].find((x) => x.textContent === "9600");
+  const item = [...g.w.document.querySelectorAll(".dd-popup:not(.hidden) .dd-item")].find((x) => x.textContent === "9600");
   eq("点选项不让输入框失焦", ev(item, "mousedown", "MouseEvent"), false);
   ev(item, "click", "MouseEvent");
   ev(baud, "blur");
+  if (!OLD) {
+    await sleep(300);
+    eq("新界面：改了先不重连，给出「重连 / 还原」", [drops, ["#d-reconn", "#d-undo"].map((x) => g.q(x).classList.contains("hidden"))], [0, [false, false]]);
+    ev(g.q("#d-reconn"), "click", "MouseEvent");
+  }
   for (let i = 0; i < 300 && !/9600/.test(g.label()); i++) await sleep(20); // 等到为止：机器忙时固定等待不够
   eq("改波特率：按新值重连", [baud.value, /9600/.test(g.label())], ["9600", true]);
 

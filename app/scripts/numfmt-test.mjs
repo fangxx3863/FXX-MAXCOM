@@ -5,6 +5,7 @@
 //  - 部分B（设置页 → 统计表）：jsdom 里 eval 构建产物，改 #set-num-fmt-mode / #set-num-fmt-digits，
 //    断言预览行、持久化，以及统计表单元格的**实际文本**（经 __MAXCOM_STATS_PROBE__ 读回）。
 //    只测纯函数会漏掉「设置根本没接到表格上」这类断链。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,10 +91,10 @@ async function partA() {
 
 // ───────────────────────── 部分B：设置页 → 统计表 ─────────────────────────
 const SETTINGS_KEY = "maxcom.settings";
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 function readBundle() {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 }
@@ -167,7 +168,7 @@ function partB() {
   modeSel.value = "decimal";
   modeSel.dispatchEvent(new w.Event("change", { bubbles: true }));
   check("切 decimal 后位数框启用", digitsInput.disabled === false);
-  check("decimal 标签 = 小数位数", digitsLabel.textContent === "小数位数", digitsLabel.textContent);
+  check("decimal 标签 = 小数位数", digitsLabel.textContent === (OLD ? "小数位数" : "小数位"), digitsLabel.textContent);
   eq("decimal 默认 4 位", digitsInput.value, "4");
   check("decimal4 预览 149.9760", preview.textContent.includes("149.9760"), preview.textContent);
 
@@ -202,7 +203,7 @@ function partB() {
   // 切到固定有效位数 7：表格就地重渲染（不等下一轮快照），149.976 → 149.9760
   modeSel.value = "significant";
   modeSel.dispatchEvent(new w.Event("change", { bubbles: true }));
-  check("significant 标签 = 有效数字位数", digitsLabel.textContent === "有效数字位数", digitsLabel.textContent);
+  check("significant 标签 = 有效数字位数", digitsLabel.textContent === (OLD ? "有效数字位数" : "有效位"), digitsLabel.textContent);
   eq("significant 默认 7 位", digitsInput.value, "7");
   const rows2 = probe();
   eq("统计表就地改为 7 位有效数字", rows2?.[0]?.slice(0, 6), ["R_Ω", "149.9760", "61", "149.9760", "0.00008115730", "6.586510e-9"]);

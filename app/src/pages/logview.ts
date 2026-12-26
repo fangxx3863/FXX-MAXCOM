@@ -62,8 +62,10 @@ interface Row {
   dir: "rx" | "tx";
   /** 通过快捷过滤（false = 不建 DOM、不参与查找） */
   vis: boolean;
-  /** 不是收到的内容，而是界面的说明（「跳过了 N 行」）：没有时间戳与方向，不受过滤与 HEX 显示影响 */
+  /** 不是收到的内容，而是界面的说明（「跳过了 N 行」「已断开」）：没有方向，不受过滤、HEX 显示与时间戳格式影响 */
   note?: boolean;
+  /** 到达的先后：分几次清空、不按顺序撤销时，靠它放回原来的位置 */
+  no: number;
 }
 
 /** 一页：容器常在 DOM 里，内容按需装卸 */
@@ -107,6 +109,8 @@ export class LogViewPage {
   private lastTs: number | null = null;
   private quickFilter: QuickFilter | null = null;
   private rowCss = "";
+  /** 行高是字号的几倍（旧界面 1.5，新界面更密） */
+  private leading = 1.5;
 
   // ── 查找（Ctrl+F）──
   // 设计前提：查找**不过滤任何行**，全部日志原样保留；命中的行加高亮、命中片段加 <mark>。
@@ -170,6 +174,7 @@ export class LogViewPage {
   private readonly maxChars: number;
   /** 现存行的正文 + HEX 总字符数 */
   private chars = 0;
+  private nextNo = 0;
   /** 自清空以来从最前面丢弃的行数 */
   private cut = 0;
   /** 最后一条被丢弃的行的时间戳：差值模式重算历史时，现存第一行仍以它为基准 */
@@ -209,8 +214,9 @@ export class LogViewPage {
   /** maxRows / maxChars 仅供测试改小，正式界面一律用默认上限 */
   constructor(
     view: HTMLElement,
-    opts: { autoscroll: HTMLInputElement; getTsMode: () => string; maxRows?: number; maxChars?: number },
+    opts: { autoscroll: HTMLInputElement; getTsMode: () => string; maxRows?: number; maxChars?: number; lineHeight?: number },
   ) {
+    this.leading = opts.lineHeight ?? 1.5;
     this.view = view;
     this.maxRows = opts.maxRows ?? MAX_ROWS;
     this.maxChars = opts.maxChars ?? MAX_CHARS;
@@ -280,6 +286,8 @@ export class LogViewPage {
     this.ro = null;
     this.endDrag();
     this.onFindChange = null;
+    window.clearTimeout(this.tail?.timer);
+    this.tail = null;
     if (this.findTimer !== null) window.clearTimeout(this.findTimer);
     this.findTimer = null;
     this.clear();
@@ -332,7 +340,7 @@ export class LogViewPage {
     const fs = parseFloat(window.getComputedStyle(this.view).fontSize);
     if (!Number.isFinite(fs) || fs <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    const natural = fs * 1.5; // styles.css #log-view line-height: 1.5
+    const natural = fs * this.leading;
     const rowCss = Math.ceil(natural * dpr) / dpr;
     const key = rowCss.toFixed(3);
     if (key === this.rowCss) return;
@@ -544,6 +552,21 @@ export class LogViewPage {
     return this.rows.length;
   }
 
+  /** 自清空以来收到的总行数，含已丢弃的：只增不减，可以拿来算「新到了几行」 */
+  get total(): number {
+    return this.rows.length + this.cut;
+  }
+
+  /** 内容不满一屏，没有可以往回翻的 */
+  get fits(): boolean {
+    return this.view.scrollHeight <= this.view.clientHeight + 2;
+  }
+
+  /** 快捷过滤的写法有错，暂按普通文字匹配 */
+  get filterInvalid(): boolean {
+    return !!this.quickFilter && !this.quickFilter.regex;
+  }
+
   /** 自清空以来因超出上限而丢弃的行数 */
   get droppedCount(): number {
     return this.cut;
@@ -725,7 +748,7 @@ export class LogViewPage {
     for (const row of this.rows) {
       if (!row.vis) continue;
       if (row.note) {
-        lines.push(row.text);
+        lines.push(row.tsText ? `${row.tsText} ${row.text}` : row.text);
         continue;
       }
       const body = this.hexDisplay ? row.rawHex || t("log.empty") : row.text;
@@ -737,6 +760,7 @@ export class LogViewPage {
 
   /** 收到批量日志条目：入队数据模型 + 追加/刷新渲染（成本恒定，与总行数无关） */
   append(batch: EntriesBatch, skipped = 0) {
+    this.holdTail();
     if (skipped) this.noteSkipped(t("log.skipped", { n: fmtCount(skipped) }), batch.epoch_anchor_ms);
     this.refreshRowHeight();
     // 选中态暂停：视图里有非空选区时，本批只入队数据、不动 DOM（延后到 flushPausedRenders）。
@@ -773,6 +797,7 @@ export class LogViewPage {
         rawHex: item.raw_hex,
         dir: item.dir === "tx" ? "tx" : "rx", // 缺省/未知一律按接收，老后端也能用
         vis: true,
+        no: this.nextNo++,
       };
       row.vis = this.rowVisible(row);
       this.rows.push(row);
@@ -794,10 +819,54 @@ export class LogViewPage {
     else this.renderSoon();
   }
 
+  /** 界面自己的一行说明（连上、断开…），带当时的时刻；设备发来的内容不受影响 */
+  note(text: string): void {
+    this.flushTail();
+    this.writeNote(text, Date.now());
+  }
+  private writeNote(text: string, at: number): void {
+    this.refreshRowHeight();
+    this.noteSkipped(text, at);
+    this.rows[this.rows.length - 1].tsText = clock(at);
+    this.renderSoon();
+  }
+
+  /** 等着写的断开说明 */
+  private tail: { text: string; at: number; timer: number } | null = null;
+  /**
+   * 断开的说明。断开的消息比旧链路最后几条数据先到，马上写会插进没收完的半行中间，
+   * 所以等数据停下 0.4 秒再写（最多等 2 秒），时刻仍是断开的那一刻。
+   */
+  noteAfterTail(text: string): void {
+    this.flushTail();
+    this.tail = { text, at: Date.now(), timer: 0 };
+    this.holdTail();
+  }
+  private holdTail(): void {
+    if (!this.tail) return;
+    window.clearTimeout(this.tail.timer);
+    this.tail.timer = window.setTimeout(() => this.flushTail(), Math.max(0, Math.min(400, this.tail.at + 2000 - Date.now())));
+  }
+  private flushTail(): void {
+    if (!this.tail) return;
+    const { text, at, timer } = this.tail;
+    window.clearTimeout(timer);
+    this.tail = null;
+    this.writeNote(text, at);
+  }
+
+  /** 被快捷过滤藏起来的行数 */
+  get filteredCount(): number {
+    if (!this.quickFilter) return 0;
+    let n = 0;
+    for (const row of this.rows) if (!row.vis) n++;
+    return n;
+  }
+
   /** 数据太快，此处跳过了一部分：占一行注明，不留看不出来的缺口。随本批一起渲染 */
   private noteSkipped(text: string, anchor: number): void {
-    this.closeOpenRow();
-    const row: Row = { ts: 0, anchor, tsText: "", text, segments: [{ text }], rawHex: "", dir: "rx", vis: true, note: true };
+    this.pendingIdx = -1;
+    const row: Row = { ts: 0, anchor, tsText: "", text, segments: [{ text }], rawHex: "", dir: "rx", vis: true, note: true, no: this.nextNo++ };
     this.rows.push(row);
     this.chars += rowChars(row);
   }
@@ -856,6 +925,7 @@ export class LogViewPage {
    * 在「建立」而非「断开」时调用：断开事件先于旧链路的最后几条日志到达，那时收尾会把一行拆成两行。
    */
   closeOpenRow(): void {
+    this.flushTail();
     this.pendingIdx = -1;
   }
 
@@ -1431,9 +1501,7 @@ export class LogViewPage {
         return "";
       default: {
         // absolute：anchor(墙钟) + monotonic 偏移
-        const wall = new Date(anchorMs + tsMs);
-        const p = (n: number, w = 2) => String(n).padStart(w, "0");
-        return `${p(wall.getHours())}:${p(wall.getMinutes())}:${p(wall.getSeconds())}.${p(wall.getMilliseconds(), 3)}`;
+        return clock(anchorMs + tsMs);
       }
     }
   }
@@ -1447,7 +1515,35 @@ export class LogViewPage {
     }, true);
   }
 
-  clear() {
+  /** 清空；返回撤销：把清掉的行按到达的先后放回去 */
+  clear(): () => void {
+    const { rows, chars, cut, cutTs } = this;
+    this.reset();
+    let used = false;
+    return () => {
+      if (used || !rows.length) return;
+      used = true;
+      const now = { rows: this.rows, chars: this.chars, cut: this.cut, cutTs: this.cutTs, lastTs: this.lastTs, open: this.pendingIdx };
+      const later = now.rows.findIndex((r) => r.no > rows[0].no);
+      const at = later < 0 ? now.rows.length : later; // 前面可能已有更早一次清空后放回来的行
+      this.reset();
+      this.rows = now.rows.slice(0, at).concat(rows, now.rows.slice(at));
+      this.chars = chars + now.chars;
+      this.cut = cut + now.cut;
+      this.cutTs = at ? now.cutTs : cutTs;
+      if (now.open >= 0) this.pendingIdx = now.open + (now.open >= at ? rows.length : 0);
+      // 清空之后可能换过时间戳格式或过滤条件：按现在的重算
+      this.setTsMode();
+      if (!this.rows.some((r) => !r.note)) this.lastTs = now.lastTs;
+      for (const row of this.rows) row.vis = this.rowVisible(row);
+      if (this.cut) this.showCutNote();
+      this.scanFind();
+      this.renderNow();
+      if (this.findRegex) this.onFindChange?.();
+    };
+  }
+
+  private reset() {
     this.stopRenderTimer();
     this.flooded = false;
     this.restUntil = 0;
@@ -1470,6 +1566,13 @@ export class LogViewPage {
     this.findCur = -1;
     if (this.findRegex) this.onFindChange?.();
   }
+}
+
+/** 墙钟时刻：14:02:11.123 */
+function clock(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
 }
 
 /** 一行占用的字符数（总量上限按它累计） */
@@ -1503,7 +1606,7 @@ function dirGlyph(dir: "rx" | "tx"): string {
   return dir === "tx" ? "→" : "←";
 }
 
-/** 命名色 → CSS 颜色。色名与 Rust Palette 的 ANSI16 表一致；实际色值优先取 styles.css 的
+/** 命名色 → CSS 颜色。色名与 Rust Palette 的 ANSI16 表一致；实际色值优先取 colors.css 的
     --ansi-*（随深浅主题调过对比度），这里的表是没有样式表时的兜底。 */
 const NAMED_RGB: Record<string, string> = {
   black: "#000000", red: "#cc0000", green: "#00cc00", yellow: "#cccc00",

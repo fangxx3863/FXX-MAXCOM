@@ -1,4 +1,5 @@
 // 回归（真实浏览器 + 假后端）：刷新设备列表绝不悄悄换设备；重启后设备、接口、探针列表照原样恢复。
+import { OLD } from "./ui.mjs";
 import { startApp, check, sleep, cur } from "./app-harness.mjs";
 
 const USB = (serial, ifaces) => ({ vid: 0x1234, pid: 0x5678, manufacturer: "", product: "", serial, interfaces: ifaces.map((number) => ({ number, class: 255, subclass: 0, protocol: 0 })) });
@@ -8,16 +9,16 @@ const PROBE = (serial) => ({ selector: `0483:374b:${serial}`, identifier: "ST-Li
 const app = await startApp("设备列表回归");
 const page = await app.open({ tauri: { ports: ["COM3", "COM7"], usb: [USB("A", [0, 1]), USB("B", [2, 3])], hid: [HID("1"), HID("2")], probes: [PROBE("1"), PROBE("2")] } });
 await sleep(100);
-const dd = (n) => cur(`#topbar ${n}`);
+const ITEM = ".dd-popup:not(.hidden) .dd-item";
 const label = (sel) => page.textContent(`${sel} .dd-label`);
 const pick = async (sel, i) => {
   await page.click(`${sel} .dd-face`);
-  await page.click(`${sel} .dd-item:nth-child(${i + 1})`);
+  await page.locator(ITEM).nth(i).click();
   await sleep(60);
 };
-const kind = (i) => pick(dd(".tb-type .dd"), i);
+const kind = (i) => pick(cur(OLD ? "#topbar .tb-type .dd" : ".f-kind .dd"), i);
 const eng = (o) => page.evaluate((v) => Object.assign(window.__ENG, v), o);
-const target = dd(".tb-target .dd:not(.hidden)");
+const target = cur(OLD ? "#topbar .tb-target .dd:not(.hidden)" : ":is(.f-port, .f-probe, .f-hid):not(.hidden) .dd");
 const sent = async () => {
   await page.click(cur("#connect-btn"));
   await sleep(80);
@@ -50,17 +51,17 @@ check("探针拔掉：保留并注明，名字还认得出", /未接入.*ST-Link
 
 // ── WinUSB：接口列表跟着设备走 ──
 await kind(6);
-const usbDev = dd(".tb-target .dd.usb-only"), iface = cur("#topbar .dd.usb-only >> nth=1");
+const usbDev = cur(OLD ? "#topbar .tb-target .dd.usb-only" : ".f-usb .dd"), iface = cur(OLD ? "#topbar .dd.usb-only >> nth=1" : ".f-iface .dd");
 const ifaceItems = async () => {
   await page.click(`${iface} >> .dd-face`);
-  const r = await page.locator(`${iface} >> .dd-item`).allTextContents();
+  const r = await page.locator(ITEM).allTextContents();
   await page.keyboard.press("Escape");
   return r.join();
 };
 const devSel = `${usbDev} >> nth=0`;
 const pickIn = async (sel, i) => {
   await page.click(`${sel} >> .dd-face`);
-  await page.locator(`${sel} >> .dd-item`).nth(i).click();
+  await page.locator(ITEM).nth(i).click();
   await sleep(60);
 };
 check("第一台的接口 0、1", /0 .*1 /.test(await ifaceItems()));
@@ -97,7 +98,7 @@ await page.reload();
 await page.waitForFunction(() => window.__MAXCOM_READY__ === true);
 await sleep(100);
 await page.click(`${target} .dd-face`);
-check("重启后探针列表已就绪", (await page.locator(`${target} .dd-item`).count()) >= 1);
+check("重启后探针列表已就绪", (await page.locator(ITEM).count()) >= 1);
 await page.keyboard.press("Escape");
 
 // ── 旧存档 ──
@@ -121,8 +122,8 @@ check("后台标签的改动也存下了", snaps[0]["conn.kind"] === "hid" && Ob
 
 // ── HEX 显示临时强制「超时分包」：重启后关掉 HEX，仍回到用户原来选的分包 ──
 const hex = await app.open({ tauri: true });
-await hex.click(cur("#sidebar [data-page=logview]"));
-const split = () => hex.evaluate((s) => document.querySelector(s).textContent, cur("#log-controls"));
+await hex.click(cur("[data-page=logview]"));
+const split = () => hex.evaluate((s) => document.querySelector(s).textContent, cur(OLD ? "#log-controls" : '.sec[data-sec="disp"]'));
 const mode = () => hex.evaluate(() => JSON.parse(localStorage.getItem("maxcom.tabs.v2")).tabs[0].snap.splitmode);
 const toggleHex = () => hex.evaluate((s) => document.querySelector(s).click(), cur("#hex-display"));
 await sleep(1400);

@@ -10,6 +10,7 @@ import { flattenChips, withAuto } from "../chips";
 import { setDeviceItems } from "../devicelist";
 import type { FlashConfig, FlashProgressDto, ModemProtocol, ConnState } from "../types";
 import { engineText } from "../enginetext";
+import { DESK } from "../skin";
 import { t } from "../i18n";
 
 export interface RttDefaults {
@@ -27,7 +28,17 @@ export interface FlashRunConfig {
 }
 
 export class FlashPage {
-  private root: HTMLElement;
+  /** 一次烧录 / 传输收尾时调用，text 是结果 */
+  onDone: ((kind: "flash" | "modem", ok: boolean, text: string) => void) | null = null;
+  /** 正在做的事：没有时为 null；pct < 0 表示进度未知 */
+  running: { kind: "flash" | "modem"; pct: number } | null = null;
+
+  /** 选的是 BIN：里面没有地址，要另外填 */
+  get needsBase(): boolean {
+    const f = this.formatDd.value;
+    return f === "bin" || (f === "auto" && /\.bin$/i.test(this.filePathEl.value.trim()));
+  }
+
   private onRun: (cfg: FlashRunConfig) => void;
   private getRttDefaults: () => RttDefaults;
 
@@ -57,8 +68,9 @@ export class FlashPage {
     onRun: (cfg: FlashRunConfig) => void,
     getRttDefaults: () => RttDefaults,
     api: SessionApi,
+    /** 控件所在的范围：新界面的烧录选项在右栏，不在烧录页里 */
+    private host: HTMLElement = root,
   ) {
-    this.root = root;
     this.onRun = onRun;
     this.getRttDefaults = getRttDefaults;
     this.api = api;
@@ -132,7 +144,7 @@ export class FlashPage {
   }
 
   private q<T extends HTMLElement>(sel: string): T {
-    return this.root.querySelector<T>(sel)!;
+    return this.host.querySelector<T>(sel)!;
   }
 
   /** 从 probe-rs 拉取内置目标芯片候选（浏览器演示模式用少量内置列表）。 */
@@ -191,13 +203,25 @@ export class FlashPage {
 
   private status(text: string, err = false) {
     this.statusEl.textContent = text;
+    if (DESK) this.statusEl.title = text;
     this.statusEl.style.color = err ? "var(--err)" : "var(--ok)";
   }
 
-  private setBusy(b: boolean) {
+  private setBusy(b: boolean, kind: "flash" | "modem" = "flash") {
     this.busy = b;
+    this.running = b ? { kind, pct: -1 } : null;
     this.doBtn.disabled = b;
     this.doRunBtn.disabled = b;
+    this.modemSendBtn.disabled = b;
+  }
+
+  /** 「烧录并运行」烧完在等 RTT 连上：这时状态里写着「正在连接 RTT…」 */
+  private waitRtt: string | null = null;
+  /** 连上了或没连上，都不再写着「正在连接」 */
+  linkSettled() {
+    if (this.waitRtt === null) return;
+    this.status(this.waitRtt);
+    this.waitRtt = null;
   }
 
   /** 操作阶段 → 本地化文案（未知阶段回退到 flash.stage.prepare） */
@@ -210,6 +234,7 @@ export class FlashPage {
 
   /** 显示/隐藏进度条；indeterminate = 总量未知（擦除/连接阶段） */
   private showProgress(show: boolean, indeterminate = false) {
+    if (DESK && this.running?.kind === "modem") show = false; // 新界面里传输的进度写在它自己那一行
     this.progressWrapEl.classList.toggle("hidden", !show);
     if (!show) {
       this.progressBarEl.style.width = "0%";
@@ -224,6 +249,11 @@ export class FlashPage {
   /** 后端 flash://progress 事件 → 更新进度条与阶段文案（仅当前烧录中的页面响应） */
   private handleProgress(p: FlashProgressDto) {
     if (!this.busy) return;
+    if (DESK && this.running?.kind === "modem") {
+      if (p.kind !== "started" && p.kind !== "progress") return; // 完成、失败由 sendModem 收尾
+      this.running.pct = p.total > 0 ? Math.min(100, Math.floor((p.size / p.total) * 100)) : -1;
+      return this.modemStatus(this.running.pct < 0 ? t("flash.modemSending", { proto: this.protoDd.value.toUpperCase() }) : t("desk.modem.pct", { pct: this.running.pct }));
+    }
     const op = this.opLabel(p.operation);
     if (p.kind === "add") {
       this.showProgress(true, p.total <= 0);
@@ -235,6 +265,7 @@ export class FlashPage {
         const pct = Math.min(100, Math.floor((p.size / p.total) * 100));
         this.progressBarEl.classList.remove("indeterminate");
         this.progressBarEl.style.width = pct + "%";
+        if (this.running) this.running.pct = pct;
         this.progressLabelEl.textContent = `${op} ${pct}%`;
         this.status(`${op} ${pct}%`);
       } else {
@@ -244,6 +275,7 @@ export class FlashPage {
       }
     } else if (p.kind === "message") {
       this.progressLabelEl.textContent = p.message || op;
+      if (DESK) this.status(p.message || op); // 新界面只有状态这一处文字
     } else if (p.kind === "finished") {
       this.progressBarEl.classList.remove("indeterminate");
       this.progressBarEl.style.width = "100%";
@@ -270,7 +302,7 @@ export class FlashPage {
     if (!cfg.path) return this.status(t("flash.noFile"), true);
     // 地址填错绝不能当成「默认地址」烧下去
     const base = this.q<HTMLInputElement>("#flash-bin-base").value;
-    if (!parseHexAddress(base).ok) return this.status(t("flash.badBase", { v: base }), true);
+    if ((!DESK || this.needsBase) && !parseHexAddress(base).ok) return this.status(t("flash.badBase", { v: base }), true);
 
     this.setBusy(true);
     this.progressBarEl.style.background = "";
@@ -280,6 +312,8 @@ export class FlashPage {
       const msg = engineText(await flashFirmware(cfg));
       this.showProgress(false);
       this.status(runAfter ? t("flash.connectingRtt", { msg }) : msg);
+      this.waitRtt = runAfter ? msg : null;
+      this.onDone?.("flash", true, msg);
       if (runAfter) {
         const d = this.getRttDefaults();
         this.onRun({
@@ -294,6 +328,7 @@ export class FlashPage {
       this.showProgress(false);
       this.progressBarEl.style.background = "";
       this.status(t("flash.error", { e }), true);
+      this.onDone?.("flash", false, t("flash.error", { e }));
     } finally {
       this.setBusy(false);
     }
@@ -301,6 +336,7 @@ export class FlashPage {
 
   private modemStatus(text: string, err = false) {
     this.modemStatusEl.textContent = text;
+    if (DESK) this.modemStatusEl.title = text;
     this.modemStatusEl.style.color = err ? "var(--err)" : "var(--ok)";
   }
 
@@ -328,7 +364,7 @@ export class FlashPage {
     }
     if (!st.connected) return this.modemStatus(t("flash.modemNotConnected"), true);
 
-    this.setBusy(true);
+    this.setBusy(true, "modem");
     this.modemStopBtn.classList.remove("hidden"); // 传输期间显示“停止”，随时可强制中断
     this.progressBarEl.style.background = "";
     this.showProgress(true, true); // 等接收端应答期间进度未知
@@ -336,11 +372,14 @@ export class FlashPage {
     try {
       await this.api.modemTransfer(proto, path);
       this.modemStatus(t("flash.modemDone"));
+      this.onDone?.("modem", true, t("flash.modemDone"));
     } catch (e) {
       // 后端错误路径：兜底关闭进度条（正常 finished/failed 事件已由 handleProgress 处理）
       this.showProgress(false);
-      if (String(e) === "cancelled") this.modemStatus(t("flash.modemCancelled"));
-      else this.modemStatus(t("flash.modemError", { e }), true);
+      const cancelled = String(e) === "cancelled";
+      const text = cancelled ? t("flash.modemCancelled") : t("flash.modemError", { e });
+      this.modemStatus(text, !cancelled);
+      this.onDone?.("modem", false, text);
     } finally {
       this.modemStopBtn.classList.add("hidden");
       this.setBusy(false);

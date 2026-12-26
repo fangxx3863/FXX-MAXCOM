@@ -2386,9 +2386,44 @@ export class ToolsPage {
   private activeId = "";
   private search = "";
 
-  constructor(root: HTMLElement) {
+  constructor(
+    root: HTMLElement,
+    /** 新界面：左边是分组的目录，右边是算式，打开浮窗时才画。[组名, 工具 id][] */
+    private groups?: [string, string[]][],
+  ) {
     this.root = root;
-    this.renderCatalog();
+    if (!groups) this.renderCatalog();
+  }
+
+  /** 新界面：浮窗打开了 */
+  shown(): void {
+    if (!this.groups || this.root.querySelector("#tools-view")) return;
+    this.root.innerHTML = `
+      <div class="win-t"><b>${t("desk.tools")}</b><button type="button" id="d-tools-x" class="flat only-i" title="${t("desk.close")}">${icon("close")}</button></div>
+      <div class="win-b">
+        <nav class="tool-n"><input id="tools-search" type="text" placeholder="${esc(t("desk.tools.search"))}" autocomplete="off" spellcheck="false" /><div class="tool-l" id="tools-grid"></div></nav>
+        <div class="tool-f" id="tools-view"></div>
+      </div>`;
+    const search = this.q<HTMLInputElement>("#tools-search");
+    search.addEventListener("input", () => {
+      this.search = search.value.trim().toLowerCase();
+      this.renderGrid();
+    });
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.root.querySelector<HTMLElement>("#tools-grid [data-tool]")?.click();
+    });
+    this.open(this.activeId || this.groups[0][1][0]);
+  }
+
+  private renderNav(grid: HTMLElement, list: { id: string; icon: IconName }[]): void {
+    grid.innerHTML =
+      this.groups!.map(([name, ids]) => {
+        const mine = list.filter((x) => ids.includes(x.id)).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+        if (!mine.length) return "";
+        return `<h4>${esc(t(name))}</h4>${mine
+          .map((x) => `<button type="button" class="sub${x.id === this.activeId ? " active" : ""}" data-tool="${x.id}" title="${esc(tDesc(x.id))}"><span>${esc(tTitle(x.id).replace(/ ?(计算器|Calculator|Converter|Conversion)$/, ""))}</span></button>`)
+          .join("")}`;
+      }).join("") || `<div class="note">${esc(t("tools.empty"))}</div>`;
   }
 
   private q<T extends HTMLElement>(sel: string): T {
@@ -2425,7 +2460,8 @@ export class ToolsPage {
         tDesc(tool.id).toLowerCase().includes(q) ||
         tool.id.toLowerCase().includes(q),
     );
-    grid.innerHTML = list.length
+    if (this.groups) this.renderNav(grid, list);
+    else grid.innerHTML = list.length
       ? list
           .map((tool) => `
             <button class="tool-card" data-tool="${tool.id}">
@@ -2434,7 +2470,7 @@ export class ToolsPage {
               <span class="tool-desc">${esc(tDesc(tool.id))}</span>
             </button>`).join("")
       : `<div class="tools-empty empty-state">${esc(t("tools.empty"))}</div>`;
-    grid.querySelectorAll<HTMLButtonElement>(".tool-card").forEach((btn) =>
+    grid.querySelectorAll<HTMLButtonElement>("[data-tool]").forEach((btn) =>
       btn.addEventListener("click", () => this.open(btn.dataset.tool!)),
     );
   }
@@ -2444,6 +2480,13 @@ export class ToolsPage {
     if (!def) return;
     this.activeId = id;
     const diag = toolDiagram(id);
+    if (this.groups) {
+      const view = this.q("#tools-view");
+      view.innerHTML = `<h4>${esc(tTitle(id))}</h4><p class="note">${esc(tDesc(id))}</p>${diag ? `<div class="tools-diagram"><img class="tool-diagram" src="${diag}" alt="" /></div>` : ""}<div id="tools-host"></div>`;
+      view.scrollTop = 0;
+      def.build(this.q("#tools-host"));
+      return this.renderGrid();
+    }
     this.root.innerHTML = `
       <div class="tools-page">
         <div class="tools-detail-head">
@@ -2464,7 +2507,9 @@ export class ToolsPage {
 
   applySnapshot(snap: Record<string, string>): void {
     const id = snap["__active"];
-    if (id && TOOLS.some((x) => x.id === id)) this.open(id);
+    if (!id || !TOOLS.some((x) => x.id === id)) return;
+    if (this.groups && !this.root.querySelector("#tools-view")) this.activeId = id; // 打开浮窗时再画
+    else this.open(id);
   }
 }
 

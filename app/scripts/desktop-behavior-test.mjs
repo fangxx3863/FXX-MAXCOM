@@ -2,6 +2,7 @@
 // 的先后、弹出窗口的关闭都能精确控制，不依赖时钟快慢与真实设备。
 // 覆盖：直通回车、非收发页的提示、绘图页焦点、多字符串发送、标签改名与拖拽、远端终端尺寸、
 // 剪贴板读写失败、数字框范围、规则正则检查、捕获 / 保存失败、英文界面的引擎错误。
+import { OLD, pageHtml } from "./ui.mjs";
 import { readFileSync } from "node:fs";
 import { buildSync } from "esbuild";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -18,7 +19,7 @@ const until = async (f, ms = 3000) => {
 };
 
 // 直接打成单个 IIFE：桌面分支会动态 import @tauri-apps 的窗口 / 对话框模块，jsdom 里没法按分块加载
-const html = readFileSync("index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const html = pageHtml(readFileSync("index.html", "utf8")).replace(/<script[^>]*><\/script>/g, "");
 const bundle = buildSync({
   entryPoints: ["src/main.ts"], bundle: true, format: "iife", write: false, logLevel: "error",
   define: { "import.meta.env.DEV": "false" },
@@ -28,7 +29,7 @@ const bundle = buildSync({
 function boot(storage = {}) {
   const errors = [];
   const vc = new VirtualConsole();
-  vc.on("jsdomError", (e) => errors.push(e.detail?.stack || e.message));
+  vc.on("jsdomError", (e) => /Could not parse CSS/.test(e.message) || errors.push(e.detail?.stack || e.message)); // jsdom 不认嵌套样式
   const dom = new JSDOM(html, { url: "http://localhost:1420/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
   for (const [k, v] of Object.entries(storage)) w.localStorage.setItem(k, v);
@@ -76,7 +77,7 @@ function boot(storage = {}) {
     w, errors, calls, on, emit, windows, listeners, $, fire,
     tabs: () => [...w.document.querySelectorAll(".tab")],
     sid: () => w.document.querySelector(".tab.active").dataset.sessionId,
-    page: (id) => $(`#sidebar button[data-page="${id}"]`).click(),
+    page: (id) => $(`[data-page="${id}"]`).click(),
     /** 真实鼠标点击（detail = 1），并像浏览器那样先把焦点给按钮 */
     point: (el) => { el.focus(); fire(el, "click", "MouseEvent", { detail: 1 }); },
     set: (sel, v) => { const el = $(sel); el.value = v; fire(el, "change"); return el; },
@@ -93,6 +94,7 @@ check("初始化完成", a.w.__MAXCOM_READY__ === true, a.errors);
 const up = (extra = {}) => a.state({ connected: true, phase: "connected", label: "TCP 127.0.0.1:1", kind: "tcp_client", ...extra }, a.sid());
 const hint = () => a.$("#send-hint").textContent;
 const bar = () => a.$("#sb-state").textContent;
+const seen = () => (OLD ? bar() : hint()); // 旧界面离开收发页后提示写在状态栏
 
 // ── 直通：换行选「无换行」时回车仍发 \r\n ──
 up();
@@ -108,9 +110,11 @@ const sendNow = () => { a.$("#send-input").value = "x"; a.$("#send-btn").click()
 await sendNow();
 check("收发页：提示在发送区，状态栏仍是连接状态", hint().includes("未连接") && bar().startsWith("已连接"), [hint(), bar()]);
 a.page("plot");
-check("切到其他页面时未收起的提示跟到状态栏", bar().startsWith("发送失败"), bar());
-up();
-check("提示期间的状态事件不会立刻盖掉它", bar().startsWith("发送失败"), bar());
+if (OLD) {
+  check("切到其他页面时未收起的提示跟到状态栏", bar().startsWith("发送失败"), bar());
+  up();
+  check("提示期间的状态事件不会立刻盖掉它", bar().startsWith("发送失败"), bar());
+} else check("发送条在每个画面都在，提示留在原处", hint().startsWith("发送失败"), hint());
 a.state({ connected: false, error: "对端已关闭连接" }, a.sid());
 await until(() => !bar().startsWith("发送失败"), 5000);
 check("提示收起后显示此刻的连接状态", bar() === "错误: 对端已关闭连接", bar());
@@ -125,7 +129,7 @@ a.fire(dirBtn, "click", "MouseEvent", { detail: 0 });
 check("键盘触发的按钮保留焦点", a.w.document.activeElement === dirBtn);
 a.page("logview");
 a.point(a.$("#send-btn"));
-check("其他页面不受影响", a.w.document.activeElement === a.$("#send-btn"));
+check("其他页面不受影响", a.w.document.activeElement === a.$(OLD ? "#send-btn" : "#send-input"));
 
 // ── 多字符串：单发失败有提示；循环断线后自动恢复、错误只报一次、不会跑两条、关标签即停 ──
 a.w.document.activeElement.blur();
@@ -208,8 +212,8 @@ while (a.tabs().length < 12) a.w.document.getElementById("tab-new").click();
 await sleep(50);
 a.$("#send-hint").textContent = "";
 a.fire(a.tabs()[0], "contextmenu", "MouseEvent");
-a.menu("复制标签页").click();
-check("到上限时复制标签页有提示", a.tabs().length === 12 && hint() === "最多 12 个标签页", [a.tabs().length, hint()]);
+a.menu(OLD ? "复制标签页" : "复制会话").click();
+check("到上限时复制标签页有提示", a.tabs().length === 12 && hint() === (OLD ? "最多 12 个标签页" : "最多同时开 12 个会话，先关掉不用的"), [a.tabs().length, hint()]);
 
 // ── 远端终端尺寸：弹出小窗关闭后还给主窗口 ──
 const ssh = (label = "u@h:22") => a.state({ connected: true, phase: "connected", label, kind: "ssh" }, a.sid());
@@ -219,7 +223,7 @@ await sleep(30);
 const sizes = () => a.calls.filter(([c, x]) => c === "resize_pty" && x.session === a.sid()).length;
 const openPopup = async () => {
   a.fire(a.$(".term-host"), "contextmenu", "MouseEvent");
-  a.menu("弹出").click();
+  a.menu(OLD ? "弹出" : "置顶小窗").click();
   await until(() => a.windows.length > 1);
   await sleep(20);
   return a.windows.at(-1);
@@ -237,8 +241,8 @@ await focusTerm();
 check("没有小窗时聚焦主终端会再核对一次", sizes() === n + 2, sizes() - n);
 a.on["plugin:webview|create_webview_window"] = () => { throw "no window"; };
 a.fire(a.$(".term-host"), "contextmenu", "MouseEvent");
-a.menu("弹出").click();
-check("弹不出窗口时说明原因", await until(() => bar().includes("弹出窗口失败")), bar());
+a.menu(OLD ? "弹出" : "置顶小窗").click();
+check("弹不出窗口时说明原因", await until(() => seen().includes("弹出窗口失败")), seen());
 
 // ── 剪贴板 ──
 let clip = "abc";
@@ -249,17 +253,18 @@ Object.defineProperty(a.w.navigator, "clipboard", {
 clip = null;
 a.fire(a.$(".term-host"), "contextmenu", "MouseEvent");
 a.menu("粘贴").click();
-check("终端：读不到剪贴板时提示快捷键", await until(() => bar().includes("Ctrl+Shift+V")), bar());
+check("终端：读不到剪贴板时提示快捷键", await until(() => seen().includes("Ctrl+Shift+V")), seen());
 a.page("logview");
 const box = a.$("#send-input");
 const paste = async () => { a.fire(box, "contextmenu", "MouseEvent"); a.menu("粘贴").click(); await sleep(20); };
 await paste();
 check("输入框：读不到剪贴板时提示快捷键", hint().includes("Ctrl+V"), hint());
+const tools = () => a.w.document.querySelector(OLD ? ".session-ui:not(.hidden-session) #page-tools" : "body > #page-tools");
 a.page("tools");
-a.$("#page-tools").querySelector('[data-tool="checksum"]').click();
+tools().querySelector('[data-tool="checksum"]').click();
 await sleep(20);
-const ck = a.$("#page-tools").querySelector("#ck-copy");
-const ckInput = a.$("#page-tools").querySelector("#ck-input");
+const ck = tools().querySelector("#ck-copy");
+const ckInput = tools().querySelector("#ck-input");
 ckInput.value = "31 32";
 a.fire(ckInput, "input");
 ck.click();
@@ -326,7 +331,7 @@ await click("#capture-bin-btn");
 a.on["plugin:dialog|save"] = () => null;
 for (const [sel, btn] of [["#capture-log-btn", logBtn], ["#capture-bin-btn", binBtn]]) {
   await click(sel);
-  check(`${sel} 取消保存：捕获继续并说明怎么放弃`, recording(btn) && hint().includes("仍在继续") && hint().includes("右键"), hint());
+  check(`${sel} 取消保存：捕获继续并说明怎么放弃`, recording(btn) && /仍在继续|还在继续/.test(hint()) && hint().includes("右键"), hint());
 }
 check("取消保存没有丢弃数据", !called("cancel_capture").length && !called("cancel_log_capture").length);
 let discard = false;
@@ -389,7 +394,7 @@ for (const e of a.errors) check("无未捕获异常", false, e);
   await sleep(50);
   b.state({ connected: true, phase: "connected", label: "串口 /dev/ttyS0 @ 115200", kind: "serial" }, b.sid());
   const shown = [b.$("#conn-label").textContent, b.$("#sb-state").textContent, b.tabs()[0].textContent];
-  check("连接标签翻译", shown[0].startsWith("Serial ") && shown.every((s) => !/[\u4e00-\u9fff]/.test(s)), shown);
+  check("连接标签翻译", shown[0].includes(OLD ? "Serial " : "ttyS0") && shown.every((s) => !/[\u4e00-\u9fff]/.test(s)), shown);
   b.on["capture_state"] = () => [true, 10, 0];
   b.on["plugin:dialog|save"] = ({ options }) => (b.saveName = options.defaultPath, null);
   b.$("#capture-bin-btn").click();
@@ -481,12 +486,12 @@ for (const e of a.errors) check("无未捕获异常", false, e);
 
   capturing = [ids[1], ids[2]];
   let before = asked();
-  item(d.tabs()[0], "关闭其他标签页");
+  item(d.tabs()[0], OLD ? "关闭其他标签页" : "关闭其他");
   await sleep(30);
   check("关闭其他：一起只问一次", asked() === before + 1, asked() - before);
   await reply(false);
   check("取消则一个都不关", d.tabs().length === 3);
-  item(d.tabs()[1], "关闭右侧标签页");
+  item(d.tabs()[1], OLD ? "关闭右侧标签页" : "关闭下面的");
   await sleep(30);
   await reply(true);
   check("关闭右侧", d.tabs().map((x) => x.dataset.sessionId).join() === ids.slice(0, 2).join());

@@ -8,6 +8,7 @@
 //    历史缺陷：grid/dwindle 都建在「递归二分」上，3 窗时三者同为「左侧通高 + 右侧上下两格」
 //    （主从形态），用户看到的现象是「改平铺布局无效，都是主从模式」。
 // 验证思路：eval 构建产物（同 ui-scale-test.mjs 的 boot 桩）。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -19,11 +20,11 @@ const check = (name, cond) => {
 };
 
 const SETTINGS_KEY = "maxcom.settings";
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
-const findBundle = () => readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
+const findBundle = () => readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
 const readBundle = () => {
   const asset = findBundle();
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };

@@ -35,6 +35,7 @@ export interface MockApi {
   plotView(q: PlotViewQuery): Promise<PlotViewDto>;
   plotHold(on: boolean): Promise<void>;
   plotClear(): Promise<void>;
+  plotUndoClear(): Promise<boolean>;
   plotSkipByte(): Promise<void>;
   plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
   setDtr(on: boolean): Promise<void>;
@@ -139,7 +140,7 @@ class MockBackend implements MockApi {
   /** 实际链路类型（真实后端由引擎回填；演示模式按连接时的 config.type 记录） */
   private kind: ConnKind = "serial";
   private timers: number[] = [];
-  private ts = 0;
+  private get ts() { return Date.now() - this.startWall; }
   private startWall = Date.now(); // 固定墙钟锚点：wall = startWall + ts_ms（随时间前进）
   private rxTotal = 0;
   private txTotal = 0;
@@ -250,7 +251,6 @@ class MockBackend implements MockApi {
     if (payload.echo) {
       const text = new TextDecoder().decode(bytes).replace(/[\r\n]+$/, "");
       if (text) {
-        this.ts += 40 + Math.floor(Math.random() * 120);
         const rawHex = [...bytes].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
         emitEntries(this.session, {
           epoch_anchor_ms: this.startWall,
@@ -262,7 +262,9 @@ class MockBackend implements MockApi {
   }
 
   async setLogOptions(_o: { idle_timeout_ms: number; timestamp_mode: string; encoding: string }) {}
-  async clearLog() {}
+  async clearLog() {
+    this.filtered = 0;
+  }
   async setDtr(_on: boolean) {}
   async setRts(_on: boolean) {}
   async setAutoReconnect(_on: boolean) {}
@@ -332,7 +334,9 @@ class MockBackend implements MockApi {
         return false;
       }
     }) as never[];
+    this.filtered = 0;
   }
+  private filtered = 0;
 
   async setColorRules(_master: boolean, _ansiYield: boolean, _rules: unknown[]) {}
 
@@ -356,6 +360,10 @@ class MockBackend implements MockApi {
     this.plot.clear();
   }
 
+  async plotUndoClear() {
+    return this.plot.undoClear();
+  }
+
   async plotSkipByte() {}
 
   async plotExportCsv(_path: string | null, q: PlotCsvQuery) {
@@ -375,6 +383,7 @@ class MockBackend implements MockApi {
       tx_rate_kbs: sum(this.txWindow) / span(this.txWindow) / 1.024,
       crc_errors: this.errors,
       frame_errors: 0,
+      filtered_lines: this.filtered,
     };
   }
 
@@ -406,8 +415,8 @@ class MockBackend implements MockApi {
         break;
       }
     }
+    if (!show) this.filtered++;
     if (show) {
-      this.ts += 40 + Math.floor(Math.random() * 120);
       const rawBytes = new TextEncoder().encode(text);
       const rawHex = [...rawBytes].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
       const batch: EntriesBatch = {

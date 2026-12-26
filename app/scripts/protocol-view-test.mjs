@@ -18,7 +18,7 @@ const code = await build({
   bundle: true, format: "iife", globalName: "P", write: false, target: "es2020", logLevel: "silent",
 });
 await page.setContent("<!DOCTYPE html><html data-theme='dark'><body><div id='page' class='hidden'></div></body></html>");
-await page.addStyleTag({ content: readFileSync(join(process.cwd(), "src/styles.css"), "utf8") });
+for (const f of ["colors", "styles"]) await page.addStyleTag({ content: readFileSync(join(process.cwd(), `src/${f}.css`), "utf8") });
 await page.addScriptTag({ content: code.outputFiles[0].text });
 
 const r = await page.evaluate(async () => {

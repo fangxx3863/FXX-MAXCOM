@@ -4,7 +4,7 @@
 //! 这里把「字节 → 事件 → 存储 → 视图」收成一个纯逻辑对象，引擎只负责加锁转发。
 
 use super::format::{AsciiSplit, DataFormat};
-use super::parser::{make_parser, FrameParser};
+use super::parser::{make_parser, FrameParser, Known};
 use super::store::{plan_view, ChannelMetrics, PackageStore, StreamStore};
 use super::wire::{nullable, nullable_series};
 use super::{ChannelInfo, LinePreview, PlotEvent};
@@ -165,7 +165,12 @@ pub struct PlotBuffer {
     joined_at: Option<Instant>,
     /// 清空以来跳过的字节数，见 [`Self::skip_gap`]
     skipped: u64,
+    /// 刚清空的波形与认得的通道，供撤销；过了时限或换了格式就丢掉
+    cleared: Option<(Wave, Known, Instant)>,
 }
+
+/// 清空后多久之内还能撤销。界面只给 8 秒，多留的是点下去到传过来的时间
+pub const UNDO_FOR: Duration = Duration::from_secs(15);
 
 /// 接通后这么快就有数据，说明设备正在连续发送，第一行多半只剩后半截
 const JOIN_GAP: Duration = Duration::from_millis(50);
@@ -191,8 +196,26 @@ impl Default for PlotBuffer {
             line_seen: false,
             joined_at: None,
             skipped: 0,
+            cleared: None,
         }
     }
+}
+
+/// 重新认出来的每个通道是原来的第几个；先后可能不同，按名字对。没有名字的只认位置
+fn matching(old: &[ChannelInfo], new: &[ChannelInfo]) -> Vec<Option<usize>> {
+    new.iter()
+        .enumerate()
+        .map(|(i, n)| {
+            // 单位可能还没读到，只要不是读到了两种
+            let same = |o: &ChannelInfo| {
+                o.name == n.name && (o.unit == n.unit || o.unit.is_empty() || n.unit.is_empty())
+            };
+            if old.get(i).is_some_and(same) {
+                return Some(i);
+            }
+            old.iter().position(|o| !n.name.is_empty() && same(o))
+        })
+        .collect()
 }
 
 fn is_package(fmt: Option<&DataFormat>) -> bool {
@@ -229,6 +252,7 @@ impl PlotBuffer {
         }
         self.format = Some(fmt);
         self.held = None;
+        self.cleared = None;
         self.rebuild();
     }
 
@@ -241,16 +265,71 @@ impl PlotBuffer {
         self.live.rev += 1;
     }
 
-    /// 清空波形并重新识别通道（误识别的通道由此消失）
-    pub fn clear(&mut self) {
+    /// 清空波形并重新识别通道（误识别的通道由此消失）。
+    /// 留了一份供撤销时返回 true，过了 [`UNDO_FOR`] 要调 [`Self::expire_undo`] 释放
+    pub fn clear(&mut self) -> bool {
+        let mut known: Known = Box::new(());
         if let Some(p) = &mut self.parser {
-            p.forget();
+            known = p.forget();
             if self.line_seen {
                 p.trust_first_line();
             }
         }
         self.held = None;
+        // 本来就是空的：不顶掉上一次清空留下的那份，连点两下也还撤得回来
+        let keep = self.live.data.head() > 0;
+        if keep {
+            self.cleared = Some((self.live.clone(), known, Instant::now()));
+        }
         self.rebuild();
+        keep
+    }
+
+    /// 界面已经不能撤销了：释放留着的那一份
+    pub fn expire_undo(&mut self) {
+        if self
+            .cleared
+            .as_ref()
+            .is_some_and(|c| c.2.elapsed() > UNDO_FOR)
+        {
+            self.cleared = None;
+        }
+    }
+
+    /// 撤销清空：波形和通道都回到清空之前，清空以后新到的点接在后面。
+    /// 已经撤不回来（过了时限、换过格式、没清空过）返回 false。
+    pub fn undo_clear(&mut self) -> bool {
+        let Some((was, known, at)) = self.cleared.take() else {
+            return false;
+        };
+        if at.elapsed() > UNDO_FOR {
+            return false;
+        }
+        let now = std::mem::replace(&mut self.live, was);
+        if let Some(p) = &mut self.parser {
+            p.recall(known);
+        }
+        if let Data::Stream(s) = &mut self.live.data {
+            s.set_capacity(self.capacity); // 期间可能改过
+        }
+        // 清空后才第一次出现的通道没处接，之后会重新认出来
+        let to = matching(&self.live.channels, &now.channels);
+        match (&mut self.live.data, &now.data) {
+            (Data::Stream(old), Data::Stream(new)) => old.append(new, &to),
+            (Data::Package(old), Data::Package(new)) => {
+                for (ch, to) in to.iter().enumerate() {
+                    if let Some(to) = to.filter(|_| new.len(ch) > 0) {
+                        old.replace(to, new.data(ch).to_vec());
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.held = None;
+        self.relayout = false;
+        self.live.epoch = now.epoch + 1;
+        self.live.rev = now.rev + 1;
+        true
     }
 
     /// 无帧头的二进制错位时跳过 1 字节重新对齐；已画出的波形保留。
@@ -829,6 +908,86 @@ mod tests {
         assert_eq!(lines.next().unwrap(), "0,0,0,0.5");
         assert_eq!(lines.next().unwrap(), "1,0.5,1,");
         assert_eq!(s.lines().count(), 5001);
+    }
+
+    #[test]
+    fn a_clear_can_be_undone() {
+        let series = |b: &PlotBuffer| b.view(&all()).series;
+        // 二进制：清空后新到的点接在后面，半个样本也不会错位
+        let bytes = f32s(&(0..12).map(|i| i as f32).collect::<Vec<_>>());
+        for cut in 4..bytes.len() {
+            let mut b = PlotBuffer::default();
+            b.set_format(binary(1));
+            b.feed(&bytes[..cut]);
+            let e = b.view(&all()).epoch;
+            b.clear();
+            b.feed(&bytes[cut..cut + (bytes.len() - cut) / 2]);
+            assert!(b.undo_clear());
+            b.feed(&bytes[cut + (bytes.len() - cut) / 2..]);
+            let v = b.view(&all());
+            assert_eq!(
+                v.series[0],
+                (0..12).map(f64::from).collect::<Vec<_>>(),
+                "cut={cut}"
+            );
+            assert!(v.epoch > e + 1);
+            assert!(!b.undo_clear(), "只能撤销一次");
+        }
+        // 带名字的文本：清空时认得的通道一并回来，之后从哪一行接上都不会串
+        let lines = ["speed: 1\n", "iq: 2\n"];
+        for n in 0..4 {
+            let mut b = PlotBuffer::default();
+            b.set_format(ascii(AsciiSplit::Channel, 0));
+            b.feed(lines.concat().repeat(5).as_bytes());
+            let names = |b: &PlotBuffer| {
+                b.view(&all())
+                    .channels
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&b), ["speed", "iq"]);
+            b.clear();
+            for i in 0..n {
+                b.feed(lines[(i + 1) % 2].as_bytes());
+            }
+            assert!(b.undo_clear());
+            for i in n..n + 6 {
+                b.feed(lines[(i + 1) % 2].as_bytes());
+            }
+            assert_eq!(names(&b), ["speed", "iq"], "n={n}");
+            for (s, want) in series(&b).iter().zip([1.0, 2.0]) {
+                assert!(
+                    s.len() >= 5 && s.iter().all(|x| x.is_nan() || *x == want),
+                    "n={n} {s:?}"
+                );
+            }
+        }
+        // 清空后先到的是另一种行：通道先后变了，仍按名字接上
+        let mut b = PlotBuffer::default();
+        b.set_format(ascii(AsciiSplit::Channel, 0));
+        b.feed("speed: 1\niq: 2\n".repeat(50).as_bytes());
+        let before = b.view(&all()).head;
+        b.clear();
+        b.feed("iq: 4\nspeed: 3\n".repeat(50).as_bytes());
+        assert!(b.undo_clear());
+        let (after, v) = (b.view(&all()).head, series(&b));
+        assert!(after >= before + 50, "{before} -> {after}");
+        for (s, (old, new)) in v.iter().zip([(1.0, 3.0), (2.0, 4.0)]) {
+            assert!(s.contains(&old) && s.contains(&new), "{s:?}");
+            assert!(s.iter().all(|x| x.is_nan() || *x == old || *x == new));
+        }
+        // 连点两下清空仍撤得回来；换了格式就不行
+        let mut b = PlotBuffer::default();
+        b.set_format(binary(1));
+        b.feed(&f32s(&[1.0, 2.0]));
+        b.clear();
+        b.clear();
+        assert!(b.undo_clear());
+        assert_eq!(series(&b)[0], [1.0, 2.0]);
+        b.clear();
+        b.set_format(binary(2));
+        assert!(!b.undo_clear());
     }
 
     #[test]

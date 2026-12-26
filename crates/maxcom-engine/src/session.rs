@@ -15,7 +15,7 @@ use maxcom_core::bus::Bus;
 use maxcom_core::colorize::{ColorRule, ColorizeEngine};
 use maxcom_core::filter::FilterRule;
 use maxcom_core::framing::TimestampMode;
-use maxcom_core::plot::buffer::{PlotBuffer, PlotCsvQuery, PlotViewDto, PlotViewQuery};
+use maxcom_core::plot::buffer::{PlotBuffer, PlotCsvQuery, PlotViewDto, PlotViewQuery, UNDO_FOR};
 use maxcom_core::plot::ChannelMetrics;
 use maxcom_core::stats::{StatsSnapshot, StatsTracker};
 use serde::{Deserialize, Serialize};
@@ -1051,7 +1051,25 @@ impl SessionManager {
 
     /// 清空波形并重新识别通道
     pub fn plot_clear(&self) {
-        self.plot.lock().unwrap().clear();
+        if !self.plot.lock().unwrap().clear() {
+            return;
+        }
+        // 留着撤销用的那份到时就放掉；断开后没有新数据，得自己来
+        let plot = Arc::downgrade(&self.plot);
+        let _ = std::thread::Builder::new()
+            .name("plot-undo".into())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                std::thread::sleep(UNDO_FOR + Duration::from_secs(1));
+                if let Some(plot) = plot.upgrade() {
+                    plot.lock().unwrap().expire_undo();
+                }
+            });
+    }
+
+    /// 撤销清空波形；撤不回来返回 false
+    pub fn plot_undo_clear(&self) -> bool {
+        self.plot.lock().unwrap().undo_clear()
     }
 
     /// 无帧头的二进制格式错位时跳过 1 字节重新对齐，其余格式不受影响
@@ -1583,6 +1601,7 @@ impl SessionManager {
         };
         let mut overdue = Overdue::new(&stop);
         let lease_l = lease.clone();
+        let stats_l = stats.clone();
         // 冷启动配置：连接前 set_filters/set_color_rules/set_log_options 可能已被调用，
         // 此处同步播种到日志线程，避免异步 cmd 与数据竞速导致前几行漏过滤
         let mut pipe = LogPipe::new(self.log_options.lock().unwrap().clone());
@@ -1598,11 +1617,13 @@ impl SessionManager {
             let heartbeat = tick(Duration::from_millis(HEARTBEAT_MS));
             let mut last_flush = std::time::Instant::now();
             loop {
+                stats_l.set_filtered(pipe.filtered);
                 select! {
                     recv(cmd_rx) -> msg => match msg {
                         Ok(Cmd::SetLogOptions(o)) => pipe.set_options(o),
                         Ok(Cmd::SetFilters(rules)) => {
                             pipe.filter.reset();
+                            pipe.filtered = 0;
                             rules.iter().for_each(|r| pipe.filter.add_rule(r));
                         }
                         Ok(Cmd::SetColorRules { master, ansi_yield, rules }) => {
@@ -1636,6 +1657,7 @@ impl SessionManager {
                         Some(gap) => pipe.feed(gap),
                         None => pipe.finish(),
                     }
+                    stats_l.set_filtered(pipe.filtered);
                     if !pipe.batch.is_empty() {
                         deliver(&mut pipe.batch);
                     }

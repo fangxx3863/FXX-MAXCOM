@@ -3,6 +3,7 @@
 // 为什么用真实浏览器：缺陷本体在 uPlot 的坐标与指针事件上（旧版 setData 每 50ms 重置坐标，
 // 拖选完立刻弹回），jsdom 没有布局也没有画布，只能桩掉，测不出来。
 // 演示数据由探针手动推进（停表），断言不依赖时钟。
+import { DIST, OLD, openSec } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -15,7 +16,7 @@ const check = (name, cond, extra) => {
 };
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
   ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json",
@@ -315,7 +316,8 @@ await pick("plot-layout-dd", "分开子图");
 await page.click("#plot-mode [data-split='package']");
 s = await feed(1);
 check("分包：整组可见", s.package && s.follow && s.x.lo === 0 && s.x.hi === 511 && s.charts === 1, s);
-await page.click("#plot-settings-btn");
+if (OLD) await page.click("#plot-settings-btn");
+else await openSec(page, "xaxis");
 await page.fill("#plot-xstep", "10000/512");
 await page.fill("#plot-xunit", "Hz");
 await page.locator("#plot-xunit").press("Tab");
@@ -358,7 +360,8 @@ const setNum = async (id, v) => {
   await page.fill(id, v);
   await page.locator(id).dispatchEvent("change");
 };
-if (!(await page.locator("#plot-settings").isVisible())) await page.click("#plot-settings-btn");
+if (!OLD) await openSec(page, "parse");
+else if (!(await page.locator("#plot-settings").isVisible())) await page.click("#plot-settings-btn");
 const skip = page.locator("#plot-skip");
 check("文本格式不显示「错开 1 字节」", !(await skip.isVisible()));
 await choose("plot-fmt-dd", "Simple Binary");

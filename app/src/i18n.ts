@@ -3,6 +3,7 @@
 // 状态提示、右键菜单等）统一走 t()。语言切换通过 setLang() 持久化并整页重载
 // （标签页/设置已持久化，重载即完整恢复，无需就地重渲染）。
 import { engineText } from "./enginetext";
+import { deskEn, deskZh } from "./desk/strings";
 
 export type Lang = "zh" | "en";
 
@@ -917,6 +918,17 @@ const zh: Dict = {
   "settings.mcpOff": "已关闭",
   "settings.mcpError": "启动失败：{e}",
   "settings.mcpNote": "把端点加为 MCP 服务器，AI 助手即可列出串口、收发数据、烧录固件；AI 的连接与收发会实时显示在你当前查看的标签页上。服务只监听本机回环地址；环境变量 MAXCOM_MCP=off 可永久关闭。",
+  "settings.layoutCard": "界面",
+  "settings.layout": "用哪一种",
+  "layout.new": "新版",
+  "layout.old": "旧界面",
+  "settings.layoutNote": "切换要重新载入一次，连接会断开；会话参数、规则和多字符串都会带过去。",
+  "layout.switch.title": "切换界面",
+  "layout.switch.ok": "切换",
+  "layout.switch.sep": "、",
+  "layout.switch.linked": "切换界面要重新载入，会断开：{names}。会话参数、规则和多字符串都会带过去。",
+  "layout.switch.transfer": "正在烧录或传输文件，现在切换会让设备里的固件不完整。",
+  "layout.switch.capturing": "正在捕获，切换会丢失还没保存的捕获数据。",
   "settings.langCard": "语言",
   "settings.lang": "界面语言",
   "settings.langNote": "切换语言将刷新界面（标签页与设置会保留）。",
@@ -1942,6 +1954,17 @@ const en: Dict = {
   "settings.mcpOff": "Disabled",
   "settings.mcpError": "Failed to start: {e}",
   "settings.mcpNote": "Add the endpoint as an MCP server and AI assistants can list serial ports, exchange data and flash firmware; AI connections and I/O appear live on the tab you are viewing. The server listens on loopback only; set MAXCOM_MCP=off to disable it permanently.",
+  "settings.layoutCard": "Interface",
+  "settings.layout": "Use",
+  "layout.new": "New",
+  "layout.old": "Classic",
+  "settings.layoutNote": "Switching reloads the window once and disconnects. Session parameters, rules and multi-strings are carried over.",
+  "layout.switch.title": "Switch interface",
+  "layout.switch.ok": "Switch",
+  "layout.switch.sep": ", ",
+  "layout.switch.linked": "Switching reloads the window and disconnects: {names}. Session parameters, rules and multi-strings are carried over.",
+  "layout.switch.transfer": "A file transfer or flashing is running. Switching now leaves incomplete firmware on the device.",
+  "layout.switch.capturing": "A capture is running. Switching loses the captured data that has not been saved.",
   "settings.langCard": "Language",
   "settings.lang": "Interface language",
   "settings.langNote": "Switching language refreshes the UI (tabs and settings are preserved).",
@@ -2073,7 +2096,12 @@ const en: Dict = {
   "mock.notConnected": "Not connected",
 };
 
-const dicts: Record<Lang, Dict> = { zh, en };
+// 同名的文字，新界面用自己的说法，旧界面保持原样。界面在启动时定下来（skin.ts），这里按标记取，不反过来引用它
+const own: Record<Lang, Dict> = { zh, en };
+const desk: Record<Lang, Dict> = { zh: deskZh, en: deskEn };
+function pick(l: Lang, key: string): string | undefined {
+  return globalThis.document?.documentElement?.dataset.layout === "new" ? (desk[l][key] ?? own[l][key]) : (own[l][key] ?? desk[l][key]);
+}
 
 /** 当前语言（默认中文；持久化于 localStorage） */
 export function getLang(): Lang {
@@ -2102,7 +2130,7 @@ export function setLang(l: Lang): void {
 
 /** 翻译：key 查字典，缺失时回退 zh，再缺失返回 key 本身 */
 export function t(key: string, params?: Record<string, unknown>): string {
-  let s = dicts[getLang()][key] ?? dicts.zh[key] ?? key;
+  let s = pick(getLang(), key) ?? pick("zh", key) ?? key;
   // 约定 {e} 放的都是错误原文，多半来自引擎：在这里统一转成界面语言
   // 替换值用函数给出：文件名里的 $& 之类不能当成替换模式
   if (params)

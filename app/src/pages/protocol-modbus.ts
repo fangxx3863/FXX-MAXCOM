@@ -12,6 +12,7 @@ import {
   hexToBytes, bytesToHex, bytesToHexSpaced, parseNum, parseRegList, pendingOf,
   appendCrc, MAX_READ_BITS, MAX_READ_REGS, MAX_WRITE_REGS, type ModbusResponse,
 } from "../modbus";
+import type { ModbusView } from "../desk/modbus";
 import type { ProtoController, ProtoCtx } from "./protocol";
 
 /** 卡片上的结果文本（一行）。 */
@@ -21,6 +22,7 @@ interface ActiveReq {
   el: HTMLElement;
   fmt: ResultFmt;
   count: number;
+  start: number;
 }
 
 /** Modbus 异常码 → 文案 */
@@ -57,8 +59,14 @@ export class ModbusPanel implements ProtoController {
     this.host = host;
     this.api = ctx.api;
     this.getConnected = ctx.getConnected;
+    this.view = ctx.desk?.modbus;
+    this.scope = ctx.desk?.scope ?? host;
     this.build();
   }
+  /** 新界面的表格；旧界面没有，用下面的卡片 */
+  private view?: ModbusView;
+  /** 收发缓冲区所在的范围 */
+  private scope!: HTMLElement;
 
   private q<T extends HTMLElement>(sel: string): T | null {
     return this.host.querySelector<T>(sel);
@@ -66,7 +74,8 @@ export class ModbusPanel implements ProtoController {
 
   // ── DOM 构建 ──
   private build(): void {
-    this.host.innerHTML = `
+    if (this.view) this.host.innerHTML = this.view.html();
+    else this.host.innerHTML = `
       <div class="proto-grid">
         ${this.readCard(1, "1")}
         ${this.readCard(2, "0")}
@@ -88,16 +97,18 @@ export class ModbusPanel implements ProtoController {
         </div>
       </div>`;
 
-    this.txView = this.q<HTMLTextAreaElement>("#proto-tx")!;
-    this.rxView = this.q<HTMLTextAreaElement>("#proto-rx")!;
+    this.view?.wire(this.host);
+    const buf = <T extends HTMLElement>(sel: string) => this.scope.querySelector<T>(sel)!;
+    this.txView = buf("#proto-tx");
+    this.rxView = buf("#proto-rx");
     // 从隐藏到可见时尺寸从 0 变为有值，此刻补画（在上屏之前）
     if (this.canWatch) new ResizeObserver(() => this.rxStale && this.renderRx()).observe(this.rxView);
 
-    this.q("#proto-tx-clear")!.addEventListener("click", () => {
+    buf("#proto-tx-clear").addEventListener("click", () => {
       this.txShow = [];
       this.txView.value = "";
     });
-    this.q("#proto-rx-clear")!.addEventListener("click", () => {
+    buf("#proto-rx-clear").addEventListener("click", () => {
       this.rxShow = [];
       this.rxView.value = "";
       this.rxBus.clearBuf();
@@ -198,7 +209,7 @@ export class ModbusPanel implements ProtoController {
         if (r.kind === "regs") return t("protocol.regsResult", { n: r.values.length, vals: r.values.join(", ") });
         return t("protocol.unexpected");
       };
-      this.doRequest(frame, count, res, fmt);
+      this.doRequest(frame, count, res, fmt, start);
     });
   }
 
@@ -298,6 +309,10 @@ export class ModbusPanel implements ProtoController {
         return;
       }
       const frame = withCrc ? appendCrc(bytes) : bytes;
+      if (res?.classList.contains("err")) {
+        this.showMsg(res, this.view ? "" : t("protocol.empty"), false); // 上一次的错误说的不是这一次
+        res.classList.remove("ok");
+      }
       this.txLog(frame);
       // 任意指令不设 pending（只做原始收发，不做帧解析）
       this.rxBus.clearPending();
@@ -310,12 +325,14 @@ export class ModbusPanel implements ProtoController {
   }
 
   // ── 请求 / 响应流水 ──
-  private doRequest(frame: Uint8Array, count: number, res: HTMLElement, fmt: ResultFmt): void {
+  private doRequest(frame: Uint8Array, count: number, res: HTMLElement, fmt: ResultFmt, start = 0): void {
     if (!this.getConnected()) return this.showMsg(res, t("protocol.notConnected"), true);
     this.clearReqTimer();
     this.txLog(frame);
     this.rxBus.setPending(pendingOf(frame));
-    this.active = { el: res, fmt, count };
+    if (this.active && this.active.el !== res) this.view?.dropped(this.active.el);
+    this.active = { el: res, fmt, count, start };
+    this.view?.pending(res);
     this.reqTimer = window.setTimeout(() => {
       this.clearReqTimer();
       this.rxBus.clearPending();
@@ -336,6 +353,7 @@ export class ModbusPanel implements ProtoController {
     this.clearReqTimer();
     this.active = null;
     this.showMsg(a.el, a.fmt(r, a.count), r.kind === "exception");
+    this.view?.result(a.el, r, a.start, a.count);
   }
 
   private clearReqTimer(): void {
@@ -376,6 +394,7 @@ export class ModbusPanel implements ProtoController {
       const v = s[`i${i}`];
       if (v !== undefined) el.value = v;
     });
+    this.view?.filled(this.host);
   }
 
   // ── 工具 ──
@@ -393,6 +412,7 @@ export class ModbusPanel implements ProtoController {
 
   private showMsg(el: HTMLElement, msg: string, err: boolean): void {
     el.textContent = msg;
+    if (this.view) el.title = msg;
     el.classList.toggle("err", err);
     el.classList.toggle("ok", !err);
   }

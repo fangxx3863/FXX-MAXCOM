@@ -24,7 +24,7 @@ use super::format::AsciiSplit;
 use super::number::{
     conflicts, conversion, is_bare_prefix, is_unit, scan_number, split_prefix, Factor,
 };
-use super::parser::FrameParser;
+use super::parser::{FrameParser, Known};
 use super::source::{
     hash, is_instance_word, is_long_number, is_parameter_word, is_state_word, numbered,
     Alternation, Counters, TagKind, Verdict, Writer,
@@ -116,6 +116,13 @@ pub struct AsciiParser {
     /// 首条数据行可能只剩后半截，由下一条数据行来印证
     first: FirstLine,
     last: LastLine,
+}
+
+/// 清空时忘掉的那些，撤销时原样收回
+struct Remembered {
+    registry: Registry,
+    packages: Packages,
+    line: LineParser,
 }
 
 /// 最近一个非空行；预览被轮询时才重新解析，不拖累热路径
@@ -506,11 +513,15 @@ impl FrameParser for AsciiParser {
     }
 
     /// 半行与轮转位置都保留：数据流是连续的，下一行该归谁不受清空影响
-    fn forget(&mut self) {
-        self.registry = Registry::default();
-        self.packages = Packages {
+    fn forget(&mut self) -> Known {
+        let fresh = Packages {
             next: self.packages.next,
             ..Packages::new(self.packages.count, self.packages.tab)
+        };
+        let known = Remembered {
+            registry: std::mem::take(&mut self.registry),
+            packages: std::mem::replace(&mut self.packages, fresh),
+            line: self.line.sibling(),
         };
         self.recent.clear();
         self.late = false;
@@ -518,6 +529,24 @@ impl FrameParser for AsciiParser {
         self.line.forget();
         self.first = FirstLine::default();
         self.last = LastLine::default();
+        Box::new(known)
+    }
+
+    fn recall(&mut self, known: Known) {
+        let Ok(known) = known.downcast::<Remembered>() else {
+            return;
+        };
+        self.registry = known.registry;
+        self.registry.resync();
+        let next = self.packages.next;
+        self.packages = known.packages;
+        self.packages.next = next;
+        self.packages.held.clear();
+        self.packages.wrapped = None;
+        self.line = known.line;
+        self.recent.clear();
+        self.late = true; // 清空前后的行接不成一段，不能从头重放
+        self.counters = Counters::default();
     }
 
     fn trust_first_line(&mut self) {

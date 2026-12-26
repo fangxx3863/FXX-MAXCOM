@@ -12,6 +12,7 @@
 //      **视口内可见行 = 0**（修复前实测），数据仍在到达、开关也仍是勾选态。
 //      ⑤⑥ 复刻用户实际动作（宽布局下翻一眼历史再回到最新）即可稳定触发。
 //   根因：`chunkHeights` / `min-height` 与"测量时的容器宽度"绑定，宽度变了却没人通知它。
+import { DIST, OLD } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -23,7 +24,7 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
   ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json",
@@ -72,7 +73,7 @@ await page.evaluate(() => {
 });
 await page.evaluate(() => {
   document
-    .querySelector(".session-ui:not(.hidden-session) #sidebar button[data-page='logview']")
+    .querySelector(".session-ui:not(.hidden-session) [data-page='logview']")
     .dispatchEvent(new MouseEvent("click", { bubbles: true }));
 });
 
@@ -82,6 +83,8 @@ await page.waitForTimeout(52000);
 await page.click("#connect-btn");
 await page.waitForTimeout(400);
 
+/** 旧界面是日志旁的规则面板，新界面是右栏 */
+const toggleRules = () => page.click(OLD ? "#toggle-rules" : "#d-params");
 const SEL = ".session-ui:not(.hidden-session) #log-view";
 const measure = () =>
   page.evaluate((sel) => {
@@ -174,12 +177,12 @@ check(
 );
 
 // ── 用户报的原始入口：点开「规则」面板再关闭 ──
-await page.evaluate(() => document.querySelector("#toggle-rules").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+await toggleRules();
 await page.waitForTimeout(250);
 const panelOpen = await measure();
 check(`真实浏览器：规则面板展开时日志可见（${panelOpen.visible} 行）`, panelOpen.visible > 0);
 
-await page.evaluate(() => document.querySelector("#toggle-rules").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+await toggleRules();
 await page.waitForTimeout(250);
 const panelClosed = await measure();
 check(`真实浏览器：关闭规则面板后日志仍可见（${panelClosed.visible} 行）`, panelClosed.visible > 0);

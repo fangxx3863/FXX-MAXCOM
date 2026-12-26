@@ -1,12 +1,13 @@
 // PlotPage 功能回归：esbuild 打包 src/pages/plot.ts（stub uplot/css），jsdom 中驱动状态机。
 // 场景：子图/叠加/柱状/同屏、通道显隐、增益偏移变换、Y 轴预设、ASCII 自动通道结构重建。
+import { pageHtml } from "./ui.mjs";
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 
 // 直接用真实 index.html 的绘图页骨架，元素改名时这里会一起失败
-const html = readFileSync("index.html", "utf8");
+const html = pageHtml(readFileSync("index.html", "utf8"));
 const section = html.slice(html.indexOf('<section id="page-plot"'), html.indexOf('<section id="page-stats"'));
 const dom = new JSDOM(`<!doctype html><html><body>${section}</body></html>`, { url: "http://localhost/", pretendToBeVisual: true });
 const w = dom.window;

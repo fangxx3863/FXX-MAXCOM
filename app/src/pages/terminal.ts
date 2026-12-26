@@ -8,6 +8,17 @@ import { t } from "../i18n";
 import { iconEl, iconText, type IconName } from "../icons";
 import { cssVar } from "../cssvar";
 import type { TerminalTheme } from "../theme";
+import { DESK } from "../skin";
+
+/** 清屏后还能找回多少内容：只留最近这么多字节 */
+const KEEP_BYTES = 1_000_000;
+
+/** 工具条各部分要放进的位置（新界面：都在顶条里）；不给就在终端上方自成一条 */
+export interface TermSlots {
+  echo: HTMLElement;
+  clear: HTMLElement;
+  find: HTMLElement;
+}
 
 export class TerminalPage {
   private term = new Terminal({
@@ -17,6 +28,7 @@ export class TerminalPage {
     fontSize: 14,
     fontFamily: 'Consolas, "Cascadia Mono", monospace',
     theme: {
+      overviewRulerBorder: "#00000000",
       background: "#14161a",
       foreground: "#dce0e8",
       cursor: "#4da3ff",
@@ -31,6 +43,8 @@ export class TerminalPage {
     // 抛点发生在 _highlightAllMatches 的 createHighlightDecorations，位于
     // updateResults 之后、fireResults 之前 → 表现为「搜索永远无命中、计数不刷新」。
     allowProposedApi: true,
+    // 新界面滚动条细一些；给了宽度，命中位置也会标在滚动条上
+    ...(DESK ? { overviewRuler: { width: 10 } } : {}),
   });
   private fit = new FitAddon();
   private search = new SearchAddon();
@@ -45,7 +59,15 @@ export class TerminalPage {
   /** 命中变化回调：转发给 main，用于同步全局计数（终端页与收发页共用一套查找语义） */
   private onSearchResultsCb: ((r: { resultIndex: number; resultCount: number }) => void) | null = null;
 
-  constructor(el: HTMLElement, private api: SessionApi, private onSendError?: (msg: string) => void) {
+  /** 收到的原始字节，最近 KEEP_BYTES；清屏后撤销时重放 */
+  private seen: Uint8Array[] = [];
+  private seenBytes = 0;
+  /** 正在重放旧内容：里面的查询序列会让 xterm 自动应答，不能再发给设备 */
+  private replaying = false;
+  /** 用户点了清屏 */
+  onCleared: ((undo: () => void) => void) | null = null;
+
+  constructor(el: HTMLElement, private api: SessionApi, private onSendError?: (msg: string) => void, slots?: TermSlots) {
     // 宿主容器占工具条以下剩余空间；FitAddon 按 parentElement 测量，
     // 若直接以页面为父级会把工具条高度也算进行数 → 内容溢出引发整页滚动
     const host = document.createElement("div");
@@ -69,10 +91,13 @@ export class TerminalPage {
     // 击键直传：xterm 给出完整转义序列（方向键等），原样发往端口
     let localEcho = false;
     this.term.onData((data) => {
+      if (this.replaying) return;
       this.api
         .send({ text: data, newline: "none" })
         .then(() => {
-          if (localEcho) this.term.write(data); // 回显只在写入成功后做
+          if (!localEcho) return; // 回显只在写入成功后做
+          this.keep(new TextEncoder().encode(data)); // 撤销清屏时回显的字也要回来
+          this.term.write(data);
         })
         .catch((e) => this.onSendError?.(t("log.send.error", { e })));
     });
@@ -90,7 +115,11 @@ export class TerminalPage {
     echoLabel.append(echoChk, document.createTextNode(t("term.localEcho")));
     const clearBtn = document.createElement("button");
     clearBtn.append(...iconText("trash", t("term.clear")));
-    clearBtn.addEventListener("click", () => this.clear());
+    clearBtn.addEventListener("click", () => {
+      const undo = this.clear();
+      this.term.focus();
+      if (undo) this.onCleared?.(undo);
+    });
 
     // 常驻查找条：放在工具条右侧的空白区（左侧只有「本地回显 / 清屏」，本就空着），
     // 不占额外垂直空间、不需要任何快捷键触发。
@@ -123,9 +152,32 @@ export class TerminalPage {
     const prevBtn = mkBtn("term-find-prev", "arrow-up", t("find.prev"));
     const nextBtn = mkBtn("term-find-next", "arrow-down", t("find.next"));
     const clearBtn2 = mkBtn("term-find-clear", "close", t("find.clear"));
-    findWrap.append(findInput, findCount, prevBtn, nextBtn, clearBtn2);
-    bar.append(echoLabel, clearBtn, findWrap);
-    el.prepend(bar);
+    if (slots) {
+      echoLabel.className = "ck";
+      echoLabel.title = t("desk.termEcho.title");
+      echoLabel.replaceChildren(echoChk, span(t("term.localEcho")));
+      clearBtn.className = "s-ico clr";
+      clearBtn.title = t("desk.clearTerm");
+      clearBtn.replaceChildren(wrapIcon("trash"), span(t("common.clear"), "btn-label"));
+      findInput.placeholder = t("desk.find.ph");
+      findCount.className = "count empty";
+      clearBtn2.className = "only-i flat";
+      const box = document.createElement("div");
+      box.className = "box";
+      box.append(wrapIcon("search"), findInput, findCount, clearBtn2);
+      const seg = document.createElement("span");
+      seg.className = "seg";
+      prevBtn.replaceChildren(iconEl("chevron-up"));
+      nextBtn.replaceChildren(iconEl("chevron-down"));
+      seg.append(prevBtn, nextBtn);
+      slots.echo.append(echoLabel);
+      slots.clear.append(clearBtn);
+      slots.find.append(box, seg);
+    } else {
+      findWrap.append(findInput, findCount, prevBtn, nextBtn, clearBtn2);
+      bar.append(echoLabel, clearBtn, findWrap);
+      el.prepend(bar);
+    }
 
     this.findInput = findInput;
     this.findCount = findCount;
@@ -182,9 +234,20 @@ export class TerminalPage {
 
   /** 原始字节流入终端渲染（main 的事件路由按 session 分发）；解析完才算完成。skipped = 这之前跳过的字节数 */
   feed(bytes: Uint8Array, skipped = 0): Promise<void> {
+    this.keep(bytes);
     // 可能断在转义序列中间：先取消它（CAN）并复位颜色，再注明
     if (skipped) this.term.write(`\x18\x1b[0m\r\n\x1b[2m${t("term.skipped", { n: skipped.toLocaleString("en-US") })}\x1b[0m\r\n`);
     return new Promise((done) => this.term.write(bytes, done));
+  }
+
+  private keep(bytes: Uint8Array) {
+    this.seen.push(bytes);
+    this.seenBytes += bytes.length;
+    while (this.seenBytes > KEEP_BYTES && this.seen.length > 1) this.seenBytes -= this.seen.shift()!.length;
+  }
+
+  focus() {
+    this.term.focus();
   }
 
   writeln(s: string) {
@@ -233,9 +296,29 @@ export class TerminalPage {
     this.term.scrollToLine(y);
   }
 
-  clear() {
+  /** 清屏；返回撤销（本来就没有内容时为 null） */
+  clear(): (() => void) | null {
+    const was = this.seen;
+    this.seen = [];
+    this.seenBytes = 0;
     // reset 连滚动缓冲一起清（clear() 只清视口上方，用户感知为'没清掉'）
     this.term.reset();
+    if (!was.length) return null;
+    let used = false;
+    return () => {
+      if (used) return;
+      used = true;
+      const all = [...was, ...this.seen];
+      this.seen = [];
+      this.seenBytes = 0;
+      this.replaying = true;
+      this.term.reset();
+      for (const b of all) {
+        this.keep(b);
+        this.term.write(b);
+      }
+      this.term.write("", () => (this.replaying = false));
+    };
   }
 
   /** 终端选区文本（右键复制用；xterm 内部选区，与 DOM 选区不同，不能用 window.getSelection()） */
@@ -383,6 +466,21 @@ export class TerminalPage {
   debugWrite(text: string) {
     this.term.write(text);
   }
+}
+
+function span(text: string, cls = ""): HTMLElement {
+  const s = document.createElement("span");
+  if (cls) s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+/** 与静态页面里的图标同一写法：<i data-icon> 里放 svg */
+function wrapIcon(name: IconName): HTMLElement {
+  const i = document.createElement("i");
+  i.dataset.icon = name;
+  i.append(iconEl(name));
+  return i;
 }
 
 /** a 以 alpha 叠在 b 上的实色。xterm 的 decoration 只认 #RRGGBB，带透明度会被当成实色画 */

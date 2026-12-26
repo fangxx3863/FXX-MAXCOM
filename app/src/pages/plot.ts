@@ -8,7 +8,6 @@
 // 视口数学在 plotview.ts，手势在 plotinteract.ts，这里只做编排与渲染。
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import "../plot.css";
 import type { ChannelMetrics, PlotCsvQuery, PlotViewDto, PlotViewQuery } from "../types";
 import { pickSavePath } from "../api";
 import { icon } from "../icons";
@@ -20,6 +19,7 @@ import {
 } from "../plotview";
 import { composePng, downloadBlob, getChartStyle, PAPER_CANVAS } from "./plotexport";
 import { cssVar } from "../cssvar";
+import { DESK } from "../skin";
 
 export const CH_COLORS = ["#4da3ff", "#33cc70", "#ffb340", "#ff5544", "#c792ea", "#33d1d1", "#f7a8b8", "#a3e635"];
 
@@ -31,6 +31,7 @@ export interface PlotApi {
   plotView(q: PlotViewQuery): Promise<PlotViewDto>;
   plotHold(on: boolean): Promise<void>;
   plotClear(): Promise<void>;
+  plotUndoClear(): Promise<boolean>;
   plotSkipByte(): Promise<void>;
   /** 返回行数；浏览器演示模式下 path 为 null，返回 CSV 文本 */
   plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
@@ -174,8 +175,10 @@ export class PlotPage {
   constructor(
     private root: HTMLElement,
     private api: PlotApi,
+    /** 控件所在的范围：新界面的通道表在右栏，不在绘图页里 */
+    private host: HTMLElement = root,
   ) {
-    const q = <T extends HTMLElement>(s: string) => root.querySelector<T>(s)!;
+    const q = <T extends HTMLElement>(s: string) => host.querySelector<T>(s)!;
     this.holder = q("#plot-holder");
     this.barsEl = q("#plot-bars");
     this.chbar = q("#plot-chbar");
@@ -310,7 +313,7 @@ export class PlotPage {
   onShow() {
     // 焦点留在侧栏按钮上时快捷键不起作用，空格还会再按一次侧栏
     const el = document.activeElement;
-    if (el instanceof HTMLButtonElement && !this.root.contains(el)) el.blur();
+    if (el instanceof HTMLButtonElement && !this.host.contains(el)) el.blur();
     requestAnimationFrame(() => {
       if (!this.charts.length) this.rebuild();
       this.fitCharts();
@@ -351,9 +354,26 @@ export class PlotPage {
     this.marks = null;
     this.rate.reset();
     await this.holdChain;
-    await this.api.plotClear().catch(() => {});
+    const had = !!this.dto?.head;
+    const ok = await this.api.plotClear().then(() => true, () => false);
     this.onViewChange?.();
     void this.refresh();
+    if (ok && had) this.onCleared?.();
+  }
+
+  /** 清掉了有内容的波形时通知一声，好给出「撤销」 */
+  onCleared: (() => void) | null = null;
+
+  /** 撤销清空；撤不回来返回 false */
+  async undoClear(): Promise<boolean> {
+    const ok = await this.api.plotUndoClear().catch(() => false);
+    if (ok) {
+      this.setHeld(false);
+      this.view.reset();
+      this.onViewChange?.();
+      await this.refresh();
+    }
+    return ok;
   }
 
   /** 看全部：冻结时铺满冻结的那一段，实时则显示整个缓冲 */
@@ -447,6 +467,51 @@ export class PlotPage {
 
   labelFor(i: number): string {
     return this.ch[i]?.alias || this.dto?.channels[i]?.name || `CH${i + 1}`;
+  }
+
+  /** 现有的通道名，按编号排 */
+  get channelLabels(): string[] {
+    return (this.dto?.channels ?? []).map((_, i) => this.labelFor(i));
+  }
+
+  /** 来不及画而跳过的字节数 */
+  get skipped(): number {
+    return this.dto?.skipped ?? 0;
+  }
+
+  /** 通道显示成什么样：别处列同一批通道时用同样的名字、颜色和换算 */
+  lookOf(i: number): { name: string; color: string; gain: number; offset: number } | null {
+    const st = this.ch[i];
+    return st ? { name: st.alias || this.dto?.channels[i]?.name || "", color: st.color, gain: st.gain, offset: st.offset } : null;
+  }
+
+  /** 波形快捷键此刻归波形管。日志和波形同屏时，在日志里按键不该动波形 */
+  keysOn: () => boolean = () => true;
+
+  /** 有通道设了增益或偏移 */
+  get scaled(): boolean {
+    return this.ch.some((c) => c.gain !== 1 || c.offset !== 0);
+  }
+
+  /** 通道统计每格放得下几个字符；0 = 不限 */
+  statChars = 0;
+
+  /** 所有通道回到原始值 */
+  resetScale() {
+    this.ch.forEach((c, i) => {
+      c.gain = 1;
+      c.offset = 0;
+      const chip = this.chbar.querySelector<HTMLElement>(`.ch-chip[data-ch="${i}"]`);
+      const set = (sel: string, v: string) => {
+        const el = chip?.querySelector<HTMLInputElement>(sel);
+        if (el) el.value = v;
+      };
+      set(".ch-gain", "1");
+      set(".ch-off", "0");
+    });
+    this.resetY(false);
+    this.render();
+    this.updateReadout();
   }
 
   /** 名字 + 单位，用于图上标签与导出 */
@@ -545,7 +610,9 @@ export class PlotPage {
       while (cols > 1 && Math.ceil(count / (cols - 1)) <= Math.ceil(count / cols)) cols--;
     }
     this.holder.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-    this.holder.style.gridAutoRows = `minmax(${MIN_PLOT_H}px, 1fr)`;
+    // 日志同屏时高度紧：图不多就让它们一起变矮，横轴始终留在画面里
+    const min = DESK && Math.ceil(count / cols) <= 4 ? 60 : MIN_PLOT_H;
+    this.holder.style.gridAutoRows = `minmax(${min}px, 1fr)`;
   }
 
   private makeChart(channels: number[], showX: boolean): Chart {
@@ -749,7 +816,7 @@ export class PlotPage {
   private refreshPalette() {
     this.pal = {
       grid: cssVar("--grid") || cssVar("--border") || "#2c313a",
-      axis: cssVar("--fg-dim") || "#8b919c",
+      axis: cssVar("--dim") || cssVar("--fg-dim") || "#8b919c", // --dim：新界面按底色加深过的次要文字色
       fg: cssVar("--fg") || "#dce0e8",
     };
   }
@@ -872,6 +939,7 @@ export class PlotPage {
   private drawMarks(u: uPlot) {
     const m = this.marks;
     if (!m) return;
+    const named = !DESK || u === this.charts[0]?.u; // 名字只写一次，写在最上面那张图里
     const { ctx, bbox } = u;
     const dpr = devicePixelRatio || 1;
     ctx.save();
@@ -887,7 +955,9 @@ export class PlotPage {
       ctx.moveTo(x, bbox.top);
       ctx.lineTo(x, bbox.top + bbox.height);
       ctx.stroke();
+      if (!named) continue;
       ctx.fillStyle = this.pal.fg;
+      if (DESK) ctx.textAlign = "left";
       ctx.fillText(name, x + 4 * dpr, bbox.top + 2 * dpr);
     }
     ctx.restore();
@@ -967,9 +1037,14 @@ export class PlotPage {
       const approx = h !== null && v !== null && dto.bucket > 1 ? "≈" : "";
       setText(row.querySelector(".ch-val"), approx + fmtVal(v));
       setText(row.querySelector(".ch-unit"), c.unit);
+      (row.querySelector(".ch-num") as HTMLElement).title = c.unit;
       const m = scaleMetrics(dto.metrics[i], st);
       for (const k of ["min", "max", "mean", "peak_to_peak", "std", "rms"] as const) {
-        setText(row.querySelector(`[data-m="${k}"]`), m ? fmtVal(m[k]) : "—");
+        const cell = row.querySelector<HTMLElement>(`[data-m="${k}"]`)!;
+        const full = m ? fmtVal(m[k]) : "—";
+        const text = m && this.statChars ? fitNum(full, m[k], this.statChars) : full;
+        setText(cell, text);
+        if (this.statChars) cell.title = text === full ? "" : full;
       }
       if (dto.package) setText(row.querySelector('[data-m="peak"]'), this.peakText(i));
     });
@@ -1079,8 +1154,8 @@ export class PlotPage {
         `<span class="ch-peak"><i>${t("plot.m.peak")}</i><b data-m="peak">—</b></span></div>` +
         `<div class="ch-detail">` +
         `<div class="ch-stats">${m("std")}${m("rms")}</div>` +
-        `<div class="ch-ios"><label title="${t("plot.chGain")}">×<input type="number" class="ch-gain" step="any" /></label>` +
-        `<label title="${t("plot.chOffset")}">+<input type="number" class="ch-off" step="any" /></label>` +
+        `<div class="ch-ios"><label title="${t("plot.chGain")}">${DESK ? t("plot.chGain") : "×"}<input type="number" class="ch-gain" step="any" /></label>` +
+        `<label title="${t("plot.chOffset")}">${DESK ? t("plot.chOffset") : "+"}<input type="number" class="ch-off" step="any" /></label>` +
         `<label class="ch-axis" title="${t("plot.chRight.title")}"><input type="checkbox" class="ch-right" /><span>${t("plot.chRight")}</span></label></div>` +
         `</div>`;
       const q = <T extends HTMLElement>(s: string) => chip.querySelector<T>(s)!;
@@ -1213,7 +1288,7 @@ export class PlotPage {
   // ── 键盘 ──
 
   private onKey(e: KeyboardEvent) {
-    if (!this.root.offsetParent || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!this.root.offsetParent || e.ctrlKey || e.metaKey || e.altKey || !this.keysOn()) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest?.("input, textarea, select, button, [contenteditable], .dd, .ctx-menu, .modal")) return;
     const zoom = (f: number) => {
@@ -1255,29 +1330,48 @@ export class PlotPage {
   /** 右键菜单：把子图（ch）或叠加图（null）合成为 PNG 写剪贴板，失败转下载 */
   async copyChartPng(ch: number | null) {
     const chart = this.charts.find((c) => (ch === null ? c.cell.dataset.overlay : c.cell.dataset.ch === String(ch)));
-    if (!chart || !chart.cell.clientWidth) return;
-    const shown = chart.channels
-      .filter((i) => this.ch[i].visible)
-      .map((i) => ({ label: this.titleFor(i), color: this.ch[i].color }));
+    if (chart) await this.copyCharts([chart]);
+  }
+
+  /** 复制图片。分开子图时可以只要一个通道（ch），否则把看得见的图拼成一张；给不出要的那张就说明原因 */
+  async copyImage(ch: number | null) {
+    const say = (key: string, err: boolean, p?: Record<string, string>) => this.onNotice?.(t(key, p), err);
+    if (this.viewMode === "bars") return say("desk.png.bars", true);
+    if (ch !== null && !this.ch[ch]?.visible) return say("desk.png.hidden", true, { name: this.labelFor(ch) });
+    const one = this.charts.filter((c) => c.cell.dataset.ch === String(ch));
+    const how = await this.copyCharts(one.length ? one : this.charts);
+    if (how) say(how === "copied" && ch !== null && !one.length ? "desk.png.overlay" : how === "copied" ? "desk.png.ok" : "desk.png.saved", false);
+  }
+
+  private async copyCharts(all: Chart[]): Promise<"copied" | "saved" | null> {
+    const charts = all.filter((c) => c.cell.clientWidth && c.cell.clientHeight);
+    if (!charts.length) return null;
     // 论文风格是白底，而画布上的网格与刻度是主题色：换色重画、拷走、再换回来。
     // uPlot 在微任务里落笔，全程不让出事件循环，屏幕上看不到中间状态
     const paper = getChartStyle() === "paper";
     if (paper) {
       this.pal = PAPER_CANVAS;
-      chart.u.redraw(false);
+      for (const c of charts) c.u.redraw(false);
       await Promise.resolve();
     }
-    const png = composePng(chart.cell, shown);
+    const png = composePng(
+      charts.map((c) => ({
+        cell: c.cell,
+        series: c.channels.filter((i) => this.ch[i].visible).map((i) => ({ label: this.titleFor(i), color: this.ch[i].color })),
+      })),
+    );
     if (paper) {
       this.refreshPalette();
-      chart.u.redraw(false);
+      for (const c of charts) c.u.redraw(false);
     }
     const blob = await png;
-    if (!blob) return;
+    if (!blob) return null;
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      return "copied";
     } catch {
       downloadBlob(blob, `maxcom_chart_${Date.now()}.png`); // WebView 不允许写图像 → 落盘兜底
+      return "saved";
     }
   }
 
@@ -1330,6 +1424,18 @@ export function configErrorText(e: string): string {
 /** 引擎计入坏行的原因（见 ascii.rs）；其余只是「这行不是数据」，不用错误色吓人 */
 const BAD_REASONS = new Set(["width_mismatch", "too_many_values", "too_many_channels", "line_too_long", "malformed", "bad_element", "too_many_points"]);
 export const isBadReason = (code: string | null | undefined) => BAD_REASONS.has(code ?? "");
+
+/** 放不下就减有效数字，绝不截断：少掉末位的数看着仍像个正常的数 */
+function fitNum(full: string, v: number, chars: number): string {
+  if (full.length <= chars) return full;
+  for (let p = 6; p > 0; p--) {
+    const s = String(Number(v.toPrecision(p)));
+    const e = v.toExponential(p - 1).replace(/\.?0+e/, "e").replace("e+", "e");
+    const short = s.length <= e.length ? s : e;
+    if (short.length <= chars) return short;
+  }
+  return v.toExponential(0).replace("e+", "e");
+}
 
 function round3(v: number): number {
   return v >= 100 ? Math.round(v) : Number(v.toPrecision(3));

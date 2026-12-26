@@ -69,6 +69,8 @@ export interface SessionApi {
   /** 冻结 / 解冻：冻结时引擎留一份快照，后台继续采集 */
   plotHold(on: boolean): Promise<void>;
   plotClear(): Promise<void>;
+  /** 撤销清空；撤不回来返回 false */
+  plotUndoClear(): Promise<boolean>;
   plotSkipByte(): Promise<void>;
   /** 全分辨率导出，返回行数；演示模式 path 为 null，返回 CSV 文本 */
   plotExportCsv(path: string | null, q: PlotCsvQuery): Promise<number | string>;
@@ -125,6 +127,7 @@ function realApi(session: string): SessionApi {
     plotView: (query) => invoke<PlotViewDto>("plot_view", { session, query }),
     plotHold: (on) => invoke<void>("plot_hold", { session, on }),
     plotClear: () => invoke<void>("plot_clear", { session }),
+    plotUndoClear: () => invoke<boolean>("plot_undo_clear", { session }),
     plotSkipByte: () => invoke<void>("plot_skip_byte", { session }),
     plotExportCsv: async (path, query) => (path ? invoke<number>("plot_export_csv", { session, path, query }) : 0),
     setDtr: (on) => writes.run(() => invoke<void>("set_dtr", { session, on })),

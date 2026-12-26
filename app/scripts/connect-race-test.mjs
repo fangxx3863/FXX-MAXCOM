@@ -1,4 +1,5 @@
 // 回归（真实浏览器 + 假后端）：断开还没做完就又点连接时，界面最终与引擎一致；填错的波特率不拿别的值代替。
+import { OLD } from "./ui.mjs";
 import { startApp, check, sleep, cur } from "./app-harness.mjs";
 
 const app = await startApp("连接先后回归");
@@ -47,8 +48,10 @@ check("引擎里已有别的连接：先断开再连，界面显示已连接", s
 
 // ── 波特率 ──
 const typeBaud = async (v) => {
-  await page.fill(cur("#topbar .tb-params input.dd-input"), v);
+  await page.fill(cur(OLD ? "#topbar .tb-params input.dd-input" : ".f-baud input"), v);
   await page.keyboard.press("Tab");
+  await sleep(150);
+  if (!OLD && (await page.isVisible(cur("#d-reconn")))) await page.click(cur("#d-reconn")); // 新界面改完要点「重连」
   await sleep(150);
 };
 const last = () => page.evaluate(() => window.__ENG.calls.filter(([c]) => c === "connect").at(-1)?.[1].config.baud);

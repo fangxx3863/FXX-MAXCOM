@@ -2,6 +2,7 @@
 // - 部分A（HEX/分包）：eval 构建产物（同 smoke.mjs 桩），驱动真实 #hex-display / 分包下拉。
 // - 部分B（染色字符串模式）：esbuild 打包 src/pages/rules.ts，jsdom 直接实例化 RulesPanel，
 //   用记录载荷的 stub api 断言 string 模式把 [D] 转义成 \[D\]、剥掉 mode 字段。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ const check = (name, cond) => {
 
 // ───────────────────────── 部分A：HEX → 超时分包锁 ─────────────────────────
 function partA() {
-  const html = readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+  const html = readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
   const vc = new VirtualConsole();
   const errors = [];
   vc.on("jsdomError", (e) => errors.push(e.detail?.stack || e.message || String(e)));
@@ -27,8 +28,8 @@ function partA() {
   const noop = () => {};
   w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (k === "canvas" ? { width: 300, height: 150 } : noop) });
   w.navigator.wrappedJSObject = undefined;
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  const bundle = readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  const bundle = readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
   try { w.eval(bundle); } catch (e) { errors.push(e.stack || String(e)); }
