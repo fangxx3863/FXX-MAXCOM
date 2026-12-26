@@ -272,6 +272,9 @@ pub struct LogEntryDto {
     pub ts_ms: u64,
     pub text: String,
     pub segments: Vec<maxcom_core::colorize::ColoredSegment>,
+    /// 续行时，用含前缀的整行重新匹配得到的颜色段。text、segments 和 raw_hex 仍然只含本次增量。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repaint: Option<Vec<maxcom_core::colorize::ColoredSegment>>,
     /// 原始行字节的 hex（HEX 显示模式用）
     pub raw_hex: String,
     /// 是否未换行结束的部分行（line 分包空闲封行刷出的中间态，前端应续接到当前行而非断行）
@@ -298,6 +301,7 @@ impl LogEntryDto {
             // 纯 ASCII，与「[TX FAILED]」一致
             text: format!("[SKIPPED {n} BYTES]"),
             segments: vec![],
+            repaint: None,
             raw_hex: String::new(),
             partial: false,
             dir: IoDir::Rx,

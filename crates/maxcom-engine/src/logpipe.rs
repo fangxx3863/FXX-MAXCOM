@@ -20,6 +20,8 @@ pub(crate) const HEARTBEAT_MS: u64 = 50;
 pub(crate) struct LogPipe {
     decoder: StreamDecoder,
     splitter: LineSplitter,
+    /// 已展示但尚未换行的原文（保留 ANSI）。超限后到下一行之前只发增量。
+    line_source: Option<String>,
     /// 超时分包：不按换行拆，整段累积，空闲封行输出为一个时间块
     time_buf: Vec<u8>,
     pub(crate) colorize: ColorizeEngine,
@@ -42,6 +44,7 @@ impl LogPipe {
         Self {
             decoder: StreamDecoder::new(&options.encoding),
             splitter,
+            line_source: Some(String::new()),
             time_buf: Vec::new(),
             colorize: ColorizeEngine::new(true),
             filter: FilterEngine::new(),
@@ -53,6 +56,12 @@ impl LogPipe {
     }
 
     pub(crate) fn set_options(&mut self, options: LogOptions) {
+        if options.encoding != self.options.encoding
+            || options.split_mode != self.options.split_mode
+        {
+            // 按旧配置刷出暂存的 CR、半个字符或 ANSI 前缀，避免切换后串到下一行。
+            self.finish();
+        }
         if options.encoding != self.options.encoding {
             self.decoder.set_encoding(&options.encoding);
         }
@@ -61,6 +70,7 @@ impl LogPipe {
 
     pub(crate) fn clear(&mut self) {
         self.splitter.clear();
+        self.line_source = Some(String::new());
         self.time_buf.clear();
         self.decoder.reset();
     }
@@ -78,6 +88,9 @@ impl LogPipe {
             return;
         }
         self.catch_up(now.min(self.last_data_ms.saturating_add(chunk.quiet_ms)));
+        if self.dir != chunk.dir {
+            self.line_source = Some(String::new());
+        }
         self.dir = chunk.dir;
         self.last_data_ms = now;
         if self.by_line() {
@@ -146,7 +159,7 @@ impl LogPipe {
     /// 落后时才在这里补上，让分包与处理得快慢无关。
     fn catch_up(&mut self, at: u64) {
         // time 分包：间隔就是包的边界，到点即分，不看心跳何时来。
-        // line 分包：封行只为早些显示，间隔短于一次心跳的不必拆成两段（每段单独染色、过滤）
+        // line 分包：封行只为早些显示，间隔短于一次心跳的不必拆成两段
         let slack = if self.by_line() { HEARTBEAT_MS } else { 0 };
         self.idle(at.saturating_sub(slack));
     }
@@ -154,7 +167,18 @@ impl LogPipe {
     /// 刷出缓冲里还没成行的字节
     fn flush(&mut self, partial: bool) {
         let raw = match self.by_line() {
-            true => self.splitter.flush_pending_line(),
+            true => {
+                let mut raw = self.splitter.flush_pending_line();
+                if partial {
+                    // 不在 CRLF 或未完的 ANSI CSI 中间刷出，避免把 [31m 一类残片写进正文和捕获文件。
+                    let end = partial_end(&raw);
+                    if end < raw.len() {
+                        let _ = self.splitter.feed(&raw[end..]);
+                        raw.truncate(end);
+                    }
+                }
+                raw
+            }
             false => std::mem::take(&mut self.time_buf),
         };
         if !raw.is_empty() {
@@ -170,6 +194,7 @@ impl LogPipe {
         if !tail.text.is_empty() {
             self.emit(tail, self.last_data_ms, false);
         }
+        self.line_source = Some(String::new());
     }
 
     fn decode(&mut self, raw: &[u8], ts: u64, partial: bool) {
@@ -178,13 +203,31 @@ impl LogPipe {
     }
 
     fn emit(&mut self, dec: DecodedChunk, ts_ms: u64, partial: bool) {
+        // 先取走已展示的前缀。若本段被过滤，本行余下部分不再重染，换行后重新开始。
+        let prefix = std::mem::replace(&mut self.line_source, (!partial).then(String::new));
         // 过滤与 DTO.text 用干净文本，染色要看原文里的 ANSI
         let clean = (dec.text.contains('\x1B')).then(|| strip_ansi(&dec.text));
         if !self.filter.should_show(clean.as_ref().unwrap_or(&dec.text)) {
             return;
         }
+        // 首段仍即时显示。遇到续段时按整行重算，允许关键词跨片、行首规则覆盖后缀、SGR 颜色延续。
+        // 只在半行跨批时保存原文，普通完整行不复制。超长连续流不反复重扫整个前缀。
+        let mut repaint = None;
+        if let Some(mut src) = prefix.filter(|s| s.len() + dec.text.len() <= PARTIAL_FLUSH_CAP) {
+            let continued = !src.is_empty();
+            if partial || continued {
+                src.push_str(&dec.text);
+            }
+            if continued {
+                repaint = Some(self.colorize.process_line(&src));
+            }
+            if partial {
+                self.line_source = Some(src);
+            }
+        }
         self.batch.push(LogEntryDto {
             ts_ms,
+            repaint,
             segments: self.colorize.process_line(&dec.text),
             text: clean.unwrap_or(dec.text),
             raw_hex: hex_of(&dec.raw),
@@ -193,6 +236,22 @@ impl LogPipe {
             skipped: 0,
         });
     }
+}
+
+/// 仅保留可能在下一片补全的尾巴；异常长的转义序列不能无限阻塞日志。
+fn partial_end(raw: &[u8]) -> usize {
+    if raw.last() == Some(&b'\r') {
+        return raw.len() - 1;
+    }
+    let tail = &raw[raw.len().saturating_sub(128)..];
+    if let Some(i) = tail.iter().rposition(|&b| b == 0x1b) {
+        let seq = &tail[i + 1..];
+        if seq.is_empty() || (seq[0] == b'[' && seq[1..].iter().all(|b| (0x20..=0x3f).contains(b)))
+        {
+            return raw.len() - seq.len() - 1;
+        }
+    }
+    raw.len()
 }
 
 #[cfg(test)]
@@ -329,5 +388,149 @@ mod tests {
         });
         p.finish();
         assert_eq!(texts(&mut p), [line(900, "ab"), line(910, "c")]);
+    }
+
+    /// 9600 8N1 下每字节约 1.04ms。相同字节在不同读取节奏下，最终文字、颜色与捕获原文应一致。
+    #[test]
+    fn slow_input_matches_unsplit_lines() {
+        use maxcom_core::colorize::ColorRule;
+
+        for sample in [
+            "[E] motor overcurrent 24.8 A / phase U / status 42",
+            "ERROR: driver fault 0x2F",
+            "[W] 温度过高 78.5 C",
+            "plain \x1b[31mALARM 27\x1b[0m normal",
+            "speed: 1500, iq: 3.25",
+            "status motor ALARM active",
+        ] {
+            let wire = format!("{sample}\r\n");
+            for (width, interval_us) in [(1, 1042), (16, 16667), (1, 80000)] {
+                let mut p = pipe("line");
+                p.colorize.register(ColorRule {
+                    name: "alarm".into(),
+                    pattern: "ALARM".into(),
+                    target: "match".into(),
+                    color: "#123456".into(),
+                    bg_color: None,
+                    bold: true,
+                    enabled: true,
+                    priority: Some(0.5),
+                });
+                let mut tick = HEARTBEAT_MS;
+                for (i, data) in wire.as_bytes().chunks(width).enumerate() {
+                    let at = 2 + i as u64 * interval_us / 1000;
+                    while tick < at {
+                        p.idle(tick);
+                        tick += HEARTBEAT_MS;
+                    }
+                    p.feed(chunk(at, data));
+                }
+                p.finish();
+                let mut text = String::new();
+                let mut hex = Vec::new();
+                let mut display = Vec::new();
+                for e in &p.batch {
+                    text.push_str(&e.text);
+                    if !e.raw_hex.is_empty() {
+                        hex.push(e.raw_hex.as_str());
+                    }
+                    if let Some(full) = &e.repaint {
+                        display.clone_from(full);
+                    } else {
+                        display.extend_from_slice(&e.segments);
+                    }
+                }
+                assert_eq!(p.batch.iter().filter(|e| !e.partial).count(), 1);
+                assert_eq!(text, strip_ansi(sample));
+                assert_eq!(hex.join(" "), hex_of(sample.as_bytes()));
+                assert_eq!(
+                    display,
+                    p.colorize.process_line(sample),
+                    "{sample:?} / {width} / {interval_us}"
+                );
+                if interval_us == 80000 {
+                    assert!(p.batch.iter().any(|e| e.partial && !e.text.is_empty()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_repaint_is_bounded_and_stops_at_boundaries() {
+        let mut p = pipe("line");
+        p.feed(chunk(1, b"[E"));
+        p.idle(50);
+        p.feed(chunk(90, b"] motor "));
+        p.idle(150);
+        let repaint = p.batch.last().unwrap().repaint.as_ref().unwrap();
+        assert_eq!(repaint[0].fg.as_deref(), Some("red"));
+        assert_eq!(repaint[0].text, "[E] motor ");
+        p.clear();
+        p.feed(chunk(180, b"ok\n"));
+        assert!(p.batch.last().unwrap().repaint.is_none());
+
+        p.feed(chunk(200, b"[E] prefix"));
+        p.idle(250);
+        p.feed(gap(300));
+        p.feed(chunk(350, b"next\n"));
+        assert!(p.batch.last().unwrap().repaint.is_none());
+
+        for i in 0..5 {
+            p.feed(chunk(400 + i * 100, &[b'x'; 1024]));
+            p.idle(450 + i * 100);
+        }
+        assert!(p.line_source.is_none());
+        assert!(p.batch.last().unwrap().repaint.is_none());
+        p.feed(chunk(1000, b"\nER"));
+        p.idle(1050);
+        p.feed(chunk(1100, b"ROR: overrun\n"));
+        assert!(p.batch.last().unwrap().repaint.is_some());
+
+        let mut p = pipe("timeout");
+        p.feed(chunk(1, b"[E] motor"));
+        p.idle(50);
+        p.feed(chunk(90, b"ok"));
+        p.idle(150);
+        assert_eq!(p.batch.len(), 2);
+        assert!(p.batch.iter().all(|e| !e.partial && e.repaint.is_none()));
+    }
+
+    #[test]
+    fn changing_mode_flushes_held_bytes_before_switching() {
+        for tail in [b"\r".as_slice(), b"\x1b[3"] {
+            let mut p = pipe("line");
+            p.feed(chunk(1, tail));
+            p.idle(50);
+            assert!(p.batch.is_empty());
+            p.set_options(LogOptions {
+                split_mode: "timeout".into(),
+                ..Default::default()
+            });
+            assert_eq!(p.batch[0].raw_hex, hex_of(tail));
+            p.feed(chunk(100, b"next"));
+            p.finish();
+            assert_eq!(p.batch.len(), 2);
+            assert_eq!(p.batch[1].text, "next");
+            assert!(p.batch[1].repaint.is_none());
+        }
+    }
+
+    #[test]
+    fn hidden_fragment_cannot_return_in_repaint() {
+        let mut p = pipe("line");
+        p.filter.add_rule(&maxcom_core::filter::FilterRule {
+            name: "skip".into(),
+            pattern: "hidden".into(),
+            action: "hide".into(),
+            enabled: true,
+        });
+        p.feed(chunk(1, b"[E] "));
+        p.idle(50);
+        p.feed(chunk(90, b"hidden"));
+        p.idle(150);
+        p.feed(chunk(180, b"last\n"));
+        assert_eq!(p.batch.len(), 2);
+        assert_eq!(p.batch[1].text, "last");
+        assert!(p.batch[1].repaint.is_none());
     }
 }

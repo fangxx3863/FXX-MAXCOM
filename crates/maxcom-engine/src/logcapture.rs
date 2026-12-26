@@ -160,6 +160,7 @@ mod tests {
             ts_ms,
             text: text.into(),
             segments: vec![],
+            repaint: None,
             raw_hex: crate::session::hex_of(text.as_bytes()),
             partial,
             dir: Default::default(),
