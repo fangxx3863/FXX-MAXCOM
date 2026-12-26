@@ -185,6 +185,8 @@ export class LogViewPage {
   private synced = 0;
   /** 已反映过、之后又被续接改写的行（-1 = 无；只可能是未结束的那一行） */
   private dirtyRow = -1;
+  /** 选中或限流时可能连收几批。其间只要有一次整行重染，旧 DOM 就不能只补尾段。 */
+  private dirtyRepaint = false;
   /** 每页行数：平时等于设置值，行普遍很长时自动减少（fitPages） */
   private rowsPerPage = 500;
   private setRpp = 500;
@@ -755,10 +757,18 @@ export class LogViewPage {
         row.text += item.text;
         if (row.rawHex && item.raw_hex) row.rawHex += " ";
         row.rawHex += item.raw_hex;
-        for (const seg of item.segments) appendSegment(row.segments, seg);
+        // 清空、丢包、长行截断或小窗中途打开时，两端的行首可能不同。只接受正文完全一致的重染。
+        const repaint = item.repaint?.map((s) => s.text).join("") === row.text ? item.repaint : undefined;
+        if (repaint) row.segments = repaint.slice();
+        else {
+          for (const seg of item.segments) appendSegment(row.segments, seg);
+        }
         this.chars += rowChars(row) - before;
         row.vis = this.rowVisible(row);
-        if (this.pendingIdx < this.synced) this.dirtyRow = this.pendingIdx;
+        if (this.pendingIdx < this.synced) {
+          this.dirtyRow = this.pendingIdx;
+          if (repaint) this.dirtyRepaint = true;
+        }
         if (this.findRegex) this.updateFindTail(this.pendingIdx);
         if (!isPartial || isFull(row)) this.pendingIdx = -1;
         continue;
@@ -932,10 +942,11 @@ export class LogViewPage {
   private sync(): boolean {
     const from = this.synced;
     const to = this.rows.length;
-    const dirty = this.dirtyRow;
+    const dirty = this.dirtyRow, repaint = this.dirtyRepaint;
     if (dirty < 0 && from === to) return false;
     const rowH = this.typicalRowHeight(); // 趁行数与实测高度还对得上时取
     this.dirtyRow = -1;
+    this.dirtyRepaint = false;
     this.synced = to;
     const touched: Page[] = [];
     if (dirty >= 0) {
@@ -944,7 +955,7 @@ export class LogViewPage {
         const old = this.lineAt(dirty);
         if (!this.rows[dirty].vis) old?.remove();
         else if (!old) page.el.appendChild(this.createLine(dirty)); // 续接的总是已反映的最后一行，新行还没接上来
-        else this.extendLine(old, dirty);
+        else this.extendLine(old, dirty, repaint);
         touched.push(page);
       }
     }
@@ -1358,11 +1369,11 @@ export class LogViewPage {
   }
 
   /** 续接后更新已有的行。设备长时间不换行时一行可达上万段，纯文本显示只补新段，不整行重建 */
-  private extendLine(line: HTMLElement, rowIdx: number): void {
+  private extendLine(line: HTMLElement, rowIdx: number, repaint: boolean): void {
     const row = this.rows[rowIdx];
     const content = line.lastElementChild!;
     const from = content.childElementCount - 1; // 最后一段可能被接长了
-    if (this.hexDisplay || this.findRegex || from < 0) {
+    if (repaint || this.hexDisplay || this.findRegex || from < 0) {
       line.replaceWith(this.createLine(rowIdx));
       return;
     }
@@ -1461,6 +1472,7 @@ export class LogViewPage {
     this.pages = [];
     this.synced = 0;
     this.dirtyRow = -1; // 选中态暂停的欠账一并作废：行都没了
+    this.dirtyRepaint = false;
     this.pendingIdx = -1;
     this.lastTs = null;
     this.readPos = null;

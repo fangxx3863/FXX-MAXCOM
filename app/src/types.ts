@@ -115,6 +115,8 @@ export interface LogEntryDto {
   ts_ms: number;
   text: string;
   segments: ColoredSegment[];
+  /** 续行后按整行重算的染色段。text、raw_hex、segments 仍然只含本次增量。 */
+  repaint?: ColoredSegment[];
   raw_hex: string;
   /** 未换行结束的部分行（line 分包空闲封行刷出）：应续接到当前行，而非断行 */
   partial?: boolean;

@@ -304,7 +304,12 @@ impl Backlog {
 
 /// 占用的字节数（发给界面的 JSON 大致同量级）
 fn size(e: &LogEntryDto) -> usize {
-    let segments: usize = e.segments.iter().map(|s| s.text.len() + 48).sum();
+    let segments: usize = e
+        .segments
+        .iter()
+        .chain(e.repaint.iter().flatten())
+        .map(|s| s.text.len() + 48)
+        .sum();
     e.text.len() + e.raw_hex.len() + segments + 96
 }
 
@@ -317,6 +322,7 @@ mod tests {
             ts_ms: n as u64,
             text: format!("line {n}"),
             segments: vec![],
+            repaint: None,
             raw_hex: String::new(),
             partial: false,
             dir: Default::default(),

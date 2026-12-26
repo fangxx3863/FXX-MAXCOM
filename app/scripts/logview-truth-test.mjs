@@ -98,6 +98,52 @@ check("来新数据不重建已有行", r.kept);
 check("HEX 行没有 letter-spacing（WebKitGTK 上布局慢 7 倍）", r.spacing === "normal", r.spacing);
 check("续接行就地更新", r.joined === "68 61 6C 66 20 6C 69 6E 65", r.joined);
 
+// 低速串口：引擎在续接时可能认出跨批的关键词，连已经显示的前缀也要改色。
+r = await run(async () => {
+  kit.fresh();
+  kit.append([kit.item("before"), { ...kit.item("5 AL", true), segments: [{ text: "5", fg: "magenta" }, { text: " AL" }] }]);
+  await kit.frames();
+  const [first, old] = kit.lines();
+  const content = () => kit.lines().at(-1).querySelector(".log-content");
+  const before = content().childElementCount;
+  getSelection().setBaseAndExtent(old, 0, old, old.childNodes.length);
+  kit.append([{ ...kit.item("ARM", true), repaint: [{ text: "5 ALARM", fg: "red", bold: true }] }]);
+  kit.append([{ ...kit.item("!"), segments: [{ text: "!", fg: "red", bold: true }] }]);
+  await kit.frames();
+  const frozen = kit.lines().at(-1) === old && content().textContent === "5 AL";
+  getSelection().removeAllRanges();
+  await kit.frames();
+  const span = content().firstElementChild;
+  const after = { text: content().textContent, n: content().childElementCount, color: span.style.color, bold: span.classList.contains("seg-bold") };
+  const kept = kit.lines()[0] === first;
+  kit.page.setHexDisplay(true);
+  await kit.frames();
+  const hex = content().textContent;
+  kit.page.setHexDisplay(false);
+  kit.page.setFind("ALARM");
+  await kit.frames();
+  const found = content().querySelector("mark")?.textContent;
+  return { before, frozen, kept, after, hex, found, text: content().textContent, color: content().firstElementChild.style.color };
+});
+check("重染保留选区，松手后只重建续接行，旧的两段缩成一段", r.before === 2 && r.frozen && r.kept &&
+  r.after.n === 1 && r.after.text === "5 ALARM!" && r.after.bold && r.after.color.includes("--ansi-red"), r);
+check("整行重染不重复写入 HEX，切回文本仍能查找和显示颜色",
+  r.hex === "35 20 41 4C 41 52 4D 21" && r.text === "5 ALARM!" && r.found === "ALARM" && r.color === r.after.color, r);
+r = await run(async () => {
+  kit.fresh();
+  kit.append([kit.item("old ", true)]);
+  await kit.frames();
+  kit.page.clear();
+  const tail = { ...kit.item("tail"), segments: [{ text: "tail", fg: "green" }], repaint: [{ text: "old tail", fg: "red" }] };
+  kit.append([tail, kit.item("new ", true)]);
+  await kit.frames();
+  kit.append([tail]);
+  await kit.frames();
+  return kit.lines().map((e) => [e.dataset.raw, e.querySelector(".log-content").textContent, e.querySelector(".log-content").lastElementChild.style.color]);
+});
+check("清空后的重染不复活旧前缀，前缀不同的续行仅用增量段",
+  r.length === 2 && r[0][0] === "tail" && r[1][0] === "new tail" && r.every(([text, visible, color]) => text === visible && color.includes("--ansi-green")), r);
+
 // ── 4. 快捷过滤 ──
 for (const total of [1200, 30000]) {
   r = await run(async (total) => {
