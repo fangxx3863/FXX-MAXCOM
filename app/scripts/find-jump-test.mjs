@@ -11,6 +11,7 @@
 //   并不相对 chunk；旧代码 `chunkTop + line.offsetTop` 把偏移算了两遍。chunk 0 时
 //   chunkTop≈0 看不出问题，跨到后面的 chunk 就翻倍偏下，命中行被丢在视口上方 ——
 //   正是「从后往前跳转时定位不到行」。
+import { DIST, OLD } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -22,7 +23,7 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
   ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json",
@@ -72,7 +73,7 @@ await page.evaluate(() => {
 });
 await page.evaluate(() => {
   document
-    .querySelector(".session-ui:not(.hidden-session) #sidebar button[data-page='logview']")
+    .querySelector(".session-ui:not(.hidden-session) [data-page='logview']")
     .dispatchEvent(new MouseEvent("click", { bubbles: true }));
 });
 
@@ -102,7 +103,7 @@ await page.evaluate(() => {
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
 });
 await page.waitForTimeout(80);
-const opened = await page.evaluate(() => window.__MAXCOM_DEBUG__().findOpen);
+const opened = await page.evaluate((old) => (old ? window.__MAXCOM_DEBUG__().findOpen : document.activeElement?.id === "find-input"), OLD); // 新界面的查找框一直在
 check("真实浏览器：Ctrl+F 打开查找栏", opened === true);
 
 await page.evaluate((w) => {

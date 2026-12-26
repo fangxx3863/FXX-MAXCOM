@@ -1,9 +1,10 @@
 // 冒烟测试：在 jsdom 中执行构建产物，断言前端模块初始化走到最后一行。
 // 任何未捕获异常（如 null.addEventListener）都会让初始化中断 → __MAXCOM_READY__ 缺失 → fail。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
-const html = readFileSync("dist/index.html", "utf8")
+const html = readFileSync(`${DIST}/index.html`, "utf8")
   .replace(/<script[^>]*><\/script>/g, ""); // 去掉 module 引用，手动 eval
 
 const vc = new VirtualConsole();
@@ -26,8 +27,8 @@ const noop = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (t, k) => (k === "canvas" ? { width: 300, height: 150 } : noop) });
 w.navigator.wrappedJSObject = undefined;
 
-const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-const bundle = readFileSync(`dist/assets/${asset}`, "utf8")
+const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+const bundle = readFileSync(`${DIST}/assets/${asset}`, "utf8")
   // ESM 语法在 eval 中不可用：import.meta 换成桩（冒烟只验证初始化逻辑，不验证打包特性）
   .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
   .replace(/export\s*\{[^}]*\}\s*;?/g, ""); // 剥离 ESM 导出

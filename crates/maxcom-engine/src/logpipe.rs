@@ -33,6 +33,8 @@ pub(crate) struct LogPipe {
     last_data_ms: u64,
     /// 已加工好、等着投递的条目
     pub(crate) batch: Vec<LogEntryDto>,
+    /// 按现在的规则藏掉的行数；清空日志或改了规则后重新计
+    pub(crate) filtered: u64,
 }
 
 impl LogPipe {
@@ -49,6 +51,7 @@ impl LogPipe {
             dir: IoDir::Rx,
             last_data_ms: 0,
             batch: Vec::new(),
+            filtered: 0,
         }
     }
 
@@ -63,6 +66,7 @@ impl LogPipe {
         self.splitter.clear();
         self.time_buf.clear();
         self.decoder.reset();
+        self.filtered = 0;
     }
 
     fn by_line(&self) -> bool {
@@ -181,6 +185,7 @@ impl LogPipe {
         // 过滤与 DTO.text 用干净文本，染色要看原文里的 ANSI
         let clean = (dec.text.contains('\x1B')).then(|| strip_ansi(&dec.text));
         if !self.filter.should_show(clean.as_ref().unwrap_or(&dec.text)) {
+            self.filtered += u64::from(!partial); // 半行还会随整行再来一次
             return;
         }
         self.batch.push(LogEntryDto {

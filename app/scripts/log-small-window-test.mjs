@@ -2,6 +2,7 @@
 //
 // 界面缩放在桌面端走 WebView 原生缩放 = CSS 视口变小，因此「720×500 @125%」就是 576×400。
 // 旧现象：控制条折成 5 行，日志只剩 8px，「发送」落在窗口外；常规窗口的样子不许因此改变。
+import { DIST } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -12,7 +13,7 @@ const check = (name, cond, detail) => {
   console.log((cond ? "✓ " : "✗ ") + name + (cond || detail === undefined ? "" : `  [${JSON.stringify(detail)}]`));
   cond ? pass++ : fail++;
 };
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const server = createServer((req, res) => {
   let p = decodeURIComponent((req.url || "/").split("?")[0]);

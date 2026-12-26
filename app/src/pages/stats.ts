@@ -1,6 +1,7 @@
 // 统计页：连接统计卡片 + 每通道指标表
 import type { ChannelMetrics, PlotSnapshotDto, StatsSnapshot } from "../types";
 import { t } from "../i18n";
+import { scaleMetrics } from "./plot";
 import { DEFAULT_NUM_FMT, formatNumber, type NumFmt } from "../numfmt";
 
 const CH_COLORS = ["#4da3ff", "#33cc70", "#ffb340", "#ff5544", "#c792ea", "#33d1d1", "#f7a8b8", "#a3e635"];
@@ -12,16 +13,19 @@ function fmtBytes(n: number): string {
 }
 
 export class StatsPage {
-  private cards: HTMLElement;
+  /** 连接统计的几张卡片；新界面没有，收发读数在左栏 */
+  private cards: HTMLElement | null;
   private tableHead: HTMLElement;
   private tableBody: HTMLElement;
   /** 数值显示格式（设置页下发，见 numfmt.ts） */
   private fmt: NumFmt = DEFAULT_NUM_FMT;
   /** 最近一次快照：改格式时立即按新格式重画，不必等下一轮轮询 */
   private lastSnap: PlotSnapshotDto | null = null;
+  /** 通道在波形那边显示成什么样；波形和这张表同屏时，名字、颜色和换算要一致 */
+  look: ((i: number) => { name: string; color: string; gain: number; offset: number } | null) | null = null;
 
   constructor(root: HTMLElement) {
-    this.cards = root.querySelector("#stat-cards")!;
+    this.cards = root.querySelector("#stat-cards");
     this.tableHead = root.querySelector("#ch-metrics thead tr")!;
     this.tableBody = root.querySelector("#ch-metrics tbody")!;
   }
@@ -33,6 +37,7 @@ export class StatsPage {
   }
 
   updateConn(s: StatsSnapshot) {
+    if (!this.cards) return;
     const items: [string, string][] = [
       [t("stats.rxBytes"), fmtBytes(s.rx_bytes)],
       [t("stats.txBytes"), fmtBytes(s.tx_bytes)],
@@ -65,13 +70,15 @@ export class StatsPage {
     ];
     this.tableHead.replaceChildren(...cols.map((c) => th(c)));
     this.tableBody.replaceChildren();
-    snap.metrics.forEach((m: ChannelMetrics | null, i: number) => {
+    snap.metrics.forEach((raw: ChannelMetrics | null, i: number) => {
+      const look = this.look?.(i);
+      const m = look ? scaleMetrics(raw, look) : raw;
       const tr = document.createElement("tr");
       const nameTd = document.createElement("td");
       const swatch = document.createElement("span");
       swatch.className = "ch-swatch";
-      swatch.style.background = CH_COLORS[i % CH_COLORS.length];
-      nameTd.append(swatch, document.createTextNode(snap.channel_names?.[i] || `CH${i + 1}`));
+      swatch.style.background = look?.color ?? CH_COLORS[i % CH_COLORS.length];
+      nameTd.append(swatch, document.createTextNode(look?.name || snap.channel_names?.[i] || `CH${i + 1}`));
       tr.appendChild(nameTd);
       const vals = m
         ? [formatNumber(m.last, this.fmt), String(m.count), formatNumber(m.mean, this.fmt),

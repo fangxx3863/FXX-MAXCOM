@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import { clampInput } from "./numinput";
 import { configErrorText, isBadReason, reasonText, Y_PRESETS, type PlotLayout, type PlotPage, type ViewMode } from "./pages/plot";
 import { fmtVal, parseStep, streamAxis } from "./plotview";
+import { DESK } from "./skin";
 
 type Split = "channel" | "package";
 
@@ -38,9 +39,11 @@ export class PlotControls {
   private spanDd: DropdownHandle;
 
   constructor(
-    private root: HTMLElement,
+    root: HTMLElement,
     private page: PlotPage,
     private api: PlotFormatApi,
+    /** 控件所在的范围：新界面把参数放在右栏，不在绘图页里 */
+    private host: HTMLElement = root,
   ) {
     applyIcons(root);
     const dd = (id: string, items: { value: string; label: string }[], value: string, onChange: (v: string) => void) => {
@@ -82,7 +85,7 @@ export class PlotControls {
     for (const id of ["plot-channels", "plot-prefix", "plot-frame-header", "plot-frame-size", "plot-checksum"]) {
       this.q(`#${id}`).addEventListener("change", apply);
     }
-    this.root.querySelectorAll<HTMLButtonElement>("#plot-mode button").forEach((b) =>
+    this.host.querySelectorAll<HTMLButtonElement>("#plot-mode button").forEach((b) =>
       b.addEventListener("click", () => {
         this.split = b.dataset.split as Split;
         this.applyFormat();
@@ -124,7 +127,7 @@ export class PlotControls {
     this.input("plot-ymax").addEventListener("change", () => this.applyYRange());
 
     // ── 按钮 ──
-    const click = (id: string, fn: () => void) => this.q(`#${id}`).addEventListener("click", fn);
+    const click = (id: string, fn: () => void) => this.q(`#${id}`)?.addEventListener("click", fn); // 新界面没有「设置 / 说明 / 侧栏」这三个开关
     click("plot-hold", () => this.page.toggleHold());
     click("plot-fit", () => this.page.fit());
     click("plot-measure-btn", () => this.page.toggleMeasure());
@@ -142,7 +145,7 @@ export class PlotControls {
     // 点波形 = 结束输入：正在编辑的框失焦（同时提交），快捷键随即可用
     this.q("#plot-stage").addEventListener("pointerdown", () => {
       const el = document.activeElement;
-      if (el instanceof HTMLElement && root.contains(el)) el.blur();
+      if (el instanceof HTMLElement && host.contains(el)) el.blur();
     });
     this.buildHelp();
 
@@ -159,7 +162,7 @@ export class PlotControls {
   }
 
   private q<T extends HTMLElement>(s: string): T {
-    return this.root.querySelector<T>(s)!;
+    return this.host.querySelector<T>(s)!;
   }
   private input(id: string): HTMLInputElement {
     return this.q<HTMLInputElement>(`#${id}`);
@@ -276,7 +279,7 @@ export class PlotControls {
     show("plot-xstream-ctl", !pkg);
     show("plot-xpack-ctl", pkg);
     show("plot-span-ctl", !pkg);
-    this.root.querySelectorAll<HTMLButtonElement>("#plot-mode button").forEach((b) => {
+    this.host.querySelectorAll<HTMLButtonElement>("#plot-mode button").forEach((b) => {
       b.classList.toggle("on", b.dataset.split === this.split);
       b.setAttribute("aria-pressed", String(b.dataset.split === this.split));
     });
@@ -324,7 +327,7 @@ export class PlotControls {
   }
 
   private buildHelp() {
-    const keys = ["wheel", "drag", "box", "wheelY", "axis", "dbl", "space", "arrows", "keys", "measure", "touch"];
+    const keys = ["wheel", "drag", "box", "wheelY", "axis", "dbl", "space", "arrows", "keys", "measure", ...(DESK ? [] : ["touch"])];
     this.q("#plot-help").replaceChildren(
       ...keys.map((k) => {
         const row = document.createElement("span");

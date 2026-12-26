@@ -113,7 +113,7 @@ export async function openKit(browser, viewport = { width: 1000, height: 760 }) 
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.stack || e.message));
   await page.setContent("<!DOCTYPE html><html data-theme='dark'><body></body></html>");
-  await page.addStyleTag({ content: readFileSync(join(process.cwd(), "src/styles.css"), "utf8") });
+  for (const f of ["colors", "styles"]) await page.addStyleTag({ content: readFileSync(join(process.cwd(), `src/${f}.css`), "utf8") });
   await page.addScriptTag({ content: await bundleLogView() });
   await page.evaluate(installKit);
   return { page, errors };

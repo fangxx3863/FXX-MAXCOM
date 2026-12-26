@@ -12,6 +12,7 @@
 // 足以验证「DOM 接线 + 状态渲染」，而不必桩一整套 Tauri IPC。
 // 真机路径（invoke mcp_status / mcp_set_enabled）由 src-tauri 编译检查 + MCP 侧
 // 的 HTTP initialize 往返测试覆盖。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -24,10 +25,10 @@ const check = (name, cond) => {
 const SETTINGS_KEY = "maxcom.settings";
 const DEMO_ENDPOINT = "http://127.0.0.1:8765/mcp";
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 const readBundle = () => {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "")
     .replace(/\bimport\(/g, "__noChunk(");

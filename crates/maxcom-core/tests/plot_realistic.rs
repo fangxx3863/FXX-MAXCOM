@@ -841,7 +841,7 @@ fn any_cut_leaves_only_the_real_channels() {
                 feed(p.as_mut(), expand(line, 3).as_bytes());
                 match again {
                     "reset" => p.reset(),
-                    _ => p.forget(),
+                    _ => drop(p.forget()),
                 }
                 feed(p.as_mut(), format!("{}\n", &line[cut..]).as_bytes());
                 feed(p.as_mut(), expand(line, 6).as_bytes());

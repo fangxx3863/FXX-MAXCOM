@@ -8,6 +8,7 @@ app/src-tauri/gen/schemas/
 # ==== Node / 前端 ====
 node_modules/
 app/dist/
+app/dist-old/
 npm-debug.log*
 
 # ==== 系统/编辑器 ====

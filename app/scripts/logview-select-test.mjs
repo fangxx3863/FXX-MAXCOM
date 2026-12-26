@@ -17,6 +17,7 @@
 //
 // 实现说明：直接 eval 构建产物（同 find-test.mjs），避免测试链路里再起子进程
 // （esbuild transformSync 在受限沙箱/CI 的 Windows 环境会因 spawn 管道被拒而挂）。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -26,10 +27,10 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 const readBundle = () => {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };

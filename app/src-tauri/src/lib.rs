@@ -105,6 +105,7 @@ pub fn run() {
             commands::plot_view,
             commands::plot_hold,
             commands::plot_clear,
+            commands::plot_undo_clear,
             commands::plot_skip_byte,
             commands::plot_export_csv,
             commands::set_dtr,

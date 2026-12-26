@@ -8,6 +8,7 @@
 //      回显关闭时一行标记都没有（日志里全是接收行，标了也没信息量），
 //      回显打开后接收行标 ←、本机发送行标 →（端到端：走真实发送路径）。
 // 验证思路：eval 构建产物（同 explode-test.mjs 的 boot 桩）。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -20,11 +21,11 @@ const check = (name, cond) => {
 const TABS_KEY = "maxcom.tabs.v2";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
-const findBundle = () => readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
+const findBundle = () => readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
 const readBundle = () => {
   const asset = findBundle();
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
@@ -65,7 +66,7 @@ if (echo) {
   const dirMark = () => w.document.querySelector(".session-ui #set-log-dir-mark");
   check("设置页存在方向标记开关 #set-log-dir-mark", !!dirMark());
   check("方向标记默认开启", dirMark()?.checked === true);
-  const dmLabel = dirMark()?.closest(".set-field")?.textContent?.trim() ?? "";
+  const dmLabel = dirMark()?.closest(OLD ? ".set-field" : ".row")?.textContent?.trim() ?? "";
   check("方向标记标签已本地化", dmLabel.length > 0 && !dmLabel.includes("settings.logDirMark"));
 
   // ── 端到端：标记可见性 = 设置开关 ∧ 本地回显 ──

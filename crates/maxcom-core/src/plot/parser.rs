@@ -7,6 +7,7 @@
 use super::ascii::{AsciiConfig, AsciiParser};
 use super::format::{ByteOrder, DType, DataFormat};
 use super::{ChannelInfo, Frame, LinePreview, PlotEvent};
+use std::any::Any;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
@@ -19,6 +20,9 @@ pub enum ParseError {
     #[error("custom_frame: frame_length_not_multiple: {length} is not a multiple of {unit} bytes (channels x sample size)")]
     FrameLength { length: usize, unit: usize },
 }
+
+/// 解析器认识的通道，[`FrameParser::forget`] 交出、[`FrameParser::recall`] 收回
+pub type Known = Box<dyn Any + Send>;
 
 /// 流式解析器：feed 原始字节，产出完整帧。
 pub trait FrameParser: Send {
@@ -57,7 +61,12 @@ pub trait FrameParser: Send {
     }
     /// 用户清空波形：忘掉已识别的通道，但**不动字节游标**——数据流没有断，
     /// 丢掉手上的半帧会让无帧头的二进制流从此错位，也会把半行文本当成整行。
-    fn forget(&mut self) {}
+    /// 忘掉的交给调用方保管，用户撤销清空时由 [`recall`](Self::recall) 收回。
+    fn forget(&mut self) -> Known {
+        Box::new(())
+    }
+    /// 撤销清空：重新认得原来的通道（下标不变，波形可接续）；字节游标同样不动
+    fn recall(&mut self, _known: Known) {}
     /// 即将收到的数据从一行 / 一帧的中间开始：跳到下一个边界再解析。
     /// 没有边界标记的二进制格式无从判断，不处理。
     fn skip_partial(&mut self) {}

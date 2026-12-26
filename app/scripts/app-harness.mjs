@@ -1,5 +1,6 @@
 // 整个前端跑在真实浏览器里的公共件：起静态服务、开页面，可带一个最小的 Tauri 假后端
 // （连接 / 断开的先后语义与 crates/maxcom-engine/src/session.rs 一致，延迟可调）。
+import { DIST } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -14,7 +15,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 当前标签页里的选择器 */
 export const cur = (sel) => `.session-ui:not(.hidden-session) ${sel}`;
 
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 
 /** 页内假后端。window.__ENG：ports/probes/usb/hid 列表、delay（各命令耗时）、calls、sess、emit() */
@@ -33,6 +34,8 @@ function fakeTauri() {
   const cmds = {
     list_ports: () => E.ports.map((device) => ({ device, description: "" })),
     list_probes: () => E.probes, list_usb_devices: () => E.usb, list_hid_devices: () => E.hid, list_chips: () => [],
+    start_log_capture: () => void (E.logCap = true), cancel_log_capture: () => void (E.logCap = false),
+    log_capture_state: () => [!!E.logCap, 0, 0], capture_state: () => [false, 0, 0],
     check_patterns: ({ patterns }) => patterns.map(() => true),
     conn_state: ({ session }) => { const s = S(session); return s.active ? st("connected", s.active) : st(s.attempt ? "connecting" : "disconnected"); },
     connect: async ({ session, config }) => {

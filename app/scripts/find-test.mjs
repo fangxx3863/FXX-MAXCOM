@@ -9,6 +9,7 @@
 //  4. 非法正则退化为字面子串匹配（与快捷过滤同策略）。
 // 历史背景：WebView2 内建的 Ctrl+F 查找条渲染在网页 DOM 之外，无法用 CSS 移动，
 //   故改为关闭浏览器加速键 + 网页自绘查找栏（见 app/src-tauri/src/win32.rs）。
+import { DIST, OLD } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";
 
@@ -18,10 +19,10 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const readHtml = () => readFileSync("dist/index.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
+const readHtml = () => readFileSync(`${DIST}/index.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
 const readBundle = () => {
-  const asset = readdirSync("dist/assets").find((f) => f.startsWith("index-") && f.endsWith(".js"));
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  const asset = readdirSync(`${DIST}/assets`).find((f) => f.startsWith("index-") && f.endsWith(".js"));
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
@@ -57,7 +58,8 @@ async function partA() {
   const { w, errors } = boot();
   if (w.__MAXCOM_READY__ !== true) { console.error("✗ 初始化未完成(A)"); for (const e of errors) console.error("  ", e); return; }
   const bar = active(w).querySelector("#find-bar");
-  check("部分A：查找栏默认隐藏", bar.classList.contains("hidden"));
+  // 新界面的查找框一直在，打字才算打开
+  check(OLD ? "部分A：查找栏默认隐藏" : "部分A：查找框一直在，还没在查找", OLD ? bar.classList.contains("hidden") : !bar.classList.contains("hidden") && !w.__MAXCOM_DEBUG__().findOpen);
 
   // Ctrl+F 打开
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
@@ -154,9 +156,9 @@ async function partA() {
   check(`部分A：清空后新来的行重新计数（${s.querySelector("#find-count").textContent}）`, /^1\/[1-9]/.test(s.querySelector("#find-count").textContent));
 
   // Esc 关闭并清理
-  w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  (OLD ? w.document : input).dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); // 新界面由查找框自己处理
   const s2 = active(w);
-  check("部分A：Esc 关闭查找栏", s2.querySelector("#find-bar").classList.contains("hidden"));
+  check("部分A：Esc 结束查找", (OLD ? s2.querySelector("#find-bar").classList.contains("hidden") : !input.value) && !w.__MAXCOM_DEBUG__().findOpen);
   check("部分A：Esc 后清除行高亮", s2.querySelectorAll(".log-line.find-hit").length === 0);
   check("部分A：Esc 后清除分布刻度", s2.querySelectorAll("#find-marks i").length === 0);
 

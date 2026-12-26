@@ -29,6 +29,7 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
   - 单位换算：长度 / 重量 / 体积 / 温度 / 压力 / 能量 / 功率 / 力 / 电感
 - **MCP（AI 接入）** — 内嵌 MCP 服务端（仅监听本机回环），把串口 / USB / HID / 探针枚举、会话收发、统计、固件烧录暴露为 MCP 工具，任意 MCP 客户端可直接驱动调试会话。
 - **双语界面** — 中 / 英界面语言切换，设置即时生效并持久化。
+- **两种界面** — 新版左边管设备和会话、中间只有数据、右边管怎么显示，1280×820 一屏约 50 行日志；旧界面保留，在“设置 → 外观 → 界面”切换。
 - **多主题** — 跟随系统、浅色、深色、彩色，共 23 套；点标题栏右侧的调色板图标即可切换，终端、波形、弹窗同步变色。
 
 ## 🖥 连接方式
@@ -146,6 +147,7 @@ MAXCOM is a cross-platform desktop tool for embedded and field debugging, with a
   - Unit conversion: length / weight / volume / temperature / pressure / energy / power / force / inductance
 - **MCP (AI access)** — built-in MCP server (loopback only) that exposes serial / USB / HID / probe enumeration, session I/O, stats and firmware flashing as MCP tools, so any MCP client can drive a live debugging session.
 - **Bilingual UI** — Chinese / English interface language toggle that applies instantly and persists.
+- **Two layouts** — the new one keeps devices and sessions on the left, data in the middle and display options on the right, with about 50 log lines at 1280×820; the original layout is still available under Settings → Appearance → Interface.
 - **Multiple themes** — follow system, light, dark, colorful, 23 in total; switch from the palette icon in the title bar, and the terminal, plots and pop-out windows follow.
 
 ## 🖥 Connections

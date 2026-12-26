@@ -273,6 +273,22 @@ impl StreamStore {
         }
     }
 
+    /// 把另一段的样本接在后面；`to[i]` = 那边的第 i 个通道是这边的第几个，对不上的丢掉
+    pub fn append(&mut self, more: &StreamStore, to: &[Option<usize>]) {
+        if to.iter().all(Option::is_none) {
+            return;
+        }
+        let mut frame = vec![f64::NAN; self.channel_count()];
+        for i in 0..more.len() {
+            for (c, to) in more.channels.iter().zip(to) {
+                if let Some(to) = to {
+                    frame[*to] = c.data[i];
+                }
+            }
+            self.push_frame(&frame);
+        }
+    }
+
     /// 中途出现新通道：旧历史补 NaN，已有波形与序号不动
     pub fn grow_channels(&mut self, n: usize) {
         let len = self.len();

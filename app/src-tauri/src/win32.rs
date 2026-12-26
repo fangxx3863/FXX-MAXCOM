@@ -33,7 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const SUBCLASS_ID: usize = 0x4D415843; // 'MAXC'
 
-// 与 app/src/styles.css 中 #win-controls button 的尺寸保持一致（逻辑像素）。
+// 与两种界面里 #win-controls button 的尺寸对应（逻辑像素）：宽都是 44；高旧界面 38（app/src/styles.css）、
+// 新界面 29（app/src/desk/desk.css），取大的即可——只有网页标成拖动区的地方才会问到这里，按钮下面那一截问不到。
 const CAPTION_BUTTON_WIDTH: f32 = 44.0;
 const CAPTION_BUTTON_HEIGHT: f32 = 38.0;
 

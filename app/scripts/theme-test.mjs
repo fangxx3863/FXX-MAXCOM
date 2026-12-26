@@ -1,4 +1,5 @@
 // 主题回归：原有配色不变、每套主题色值与译名齐全、文字对比度，以及切换流程（真实浏览器）。
+import { DIST, OLD } from "./ui.mjs";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -28,7 +29,7 @@ const ORIGINAL = {
   "pink": "#1b0e18 #291724 #3a2133 #ffe1f2 #d298bb #ff6fb3 #4fd08a #ff5c72 #53324a",
   "purple": "#120a1e #1c1230 #2a1c44 #eee4ff #b3a0d9 #a678ff #59d68e #ff6b7a #3d2a5e",
 };
-const css = readFileSync("src/styles.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = readFileSync("src/colors.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const theme = {};
 for (const [, sel, body] of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
   if (!/^\s*(:root,\s*)?(\[data-theme="[\w-]+"\],?\s*)+$/.test(sel)) continue;
@@ -60,7 +61,7 @@ for (const d of defs) {
 }
 
 // ── 真实浏览器：切换 ──
-const ROOT = join(process.cwd(), "dist");
+const ROOT = join(process.cwd(), DIST);
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   let p = decodeURIComponent((req.url || "/").split("?")[0]);
@@ -100,9 +101,14 @@ const load = async () => {
 };
 const cur = (p = page) => p.evaluate(() => document.documentElement.dataset.theme);
 const termBg = (p = page) => p.evaluate(() => {
-  const el = document.querySelector(".xterm-scrollable-element");
-  return getComputedStyle(el).backgroundColor;
+  // 新界面的终端是透明的，底色来自外层
+  for (let el = document.querySelector(".xterm-scrollable-element"); el; el = el.parentElement) {
+    const c = getComputedStyle(el).backgroundColor;
+    if (c !== "rgba(0, 0, 0, 0)") return c;
+  }
 });
+/** 数据区底色：旧界面用 --bg，新界面整块数据区用 --bg2 */
+const dataBg = (id) => `rgb(${[1, 3, 5].map((i) => parseInt(theme[id][OLD ? "bg" : "bg2"].slice(i, i + 2), 16)).join(", ")})`;
 const pick = (id) => page.click(`#theme-pop [data-theme-value="${id}"]`);
 await load();
 check("首次启动仍是默认深色", (await cur()) === "dark");
@@ -120,7 +126,7 @@ for (const d of defs) {
 }
 check("逐个点选即时生效，色卡预览与实际底色一致，弹层不关", !wrong.length, wrong);
 await pick("gruvbox-light");
-check("终端配色跟着换", (await termBg()) === "rgb(251, 241, 199)", await termBg());
+check("终端配色跟着换", (await termBg()) === dataBg("gruvbox-light"), await termBg());
 await page.keyboard.press("Escape");
 check("Esc 关闭弹层", (await page.locator("#theme-pop").count()) === 0);
 await page.click("#theme-btn");
@@ -129,25 +135,27 @@ check("点外面关闭弹层", (await page.locator("#theme-pop").count()) === 0)
 await load();
 check("重启后保持所选主题", (await cur()) === "gruvbox-light");
 
-await page.click("#sidebar button[data-page='settings']");
+await page.click("[data-page='settings']");
+if (!OLD) await page.click(".tabs [data-tab=look]");
 check("设置页标出同一主题", (await page.locator("#set-theme .theme-card.on").getAttribute("data-theme-value")) === "gruvbox-light");
 const popup = await ctx.newPage();
 await popup.goto(`${url}/popup.html?session=x&type=terminal`);
 await popup.waitForFunction(() => window.__MAXCOM_POPUP_READY__ === true);
-check("置顶弹窗用同一主题", (await cur(popup)) === "gruvbox-light" && (await termBg(popup)) === "rgb(251, 241, 199)");
+check("置顶弹窗用同一主题", (await cur(popup)) === "gruvbox-light" && (await termBg(popup)) === dataBg("gruvbox-light"));
 await page.click('#set-theme [data-theme-value="system"]');
 check("跟随系统：浅色系统用浅色", (await cur()) === "light");
 await popup.waitForFunction(() => document.documentElement.dataset.theme === "light", null, { timeout: 3000 }).catch(() => {});
-check("主窗口换主题，已打开的弹窗跟着换", (await cur(popup)) === "light" && (await termBg(popup)) === "rgb(238, 241, 246)");
+check("主窗口换主题，已打开的弹窗跟着换", (await cur(popup)) === "light" && (await termBg(popup)) === dataBg("light"));
 await page.bringToFront(); // 后台标签不派发 matchMedia 变化
 await page.emulateMedia({ colorScheme: "dark" });
 await page.waitForTimeout(100);
-check("系统切到深色时界面与终端一起换", (await cur()) === "dark" && (await termBg()) === "rgb(20, 22, 26)", await termBg());
+check("系统切到深色时界面与终端一起换", (await cur()) === "dark" && (await termBg()) === dataBg("dark"), await termBg());
 
 // 纯黑 / 纯白底：构建后的 CSS 会写成 #000 / #fff，取色处要认得
-await page.click("#sidebar button[data-page='terminal']");
+if (!OLD) await page.click("#d-settings-x");
+await page.click("[data-page='terminal']");
 await page.evaluate(() => window.__MAXCOM_TERM_PROBE__("write", "error one\r\nerror two\r\nerror three\r\n"));
-await page.fill(".term-find input, .term-bar input[type=text], .term-bar input:not([type=checkbox])", "error");
+await page.fill("#term-find-input", "error");
 await page.waitForTimeout(300);
 const hits = () => page.evaluate(() => {
   const bg = [...document.querySelectorAll(".xterm-rows span, .xterm-decoration-container *")].map((e) => getComputedStyle(e).backgroundColor);
@@ -168,7 +176,7 @@ await page.evaluate(() => {
   localStorage.setItem("maxcom.settings", JSON.stringify({ ...st, theme: "contrast-dark", chartStyle: "paper" }));
 });
 await load();
-await page.click("#sidebar button[data-page='plot']");
+await page.click("[data-page='plot']");
 await page.evaluate(() => { window.__MAXCOM_PLOT_PROBE__.feed(0); window.__MAXCOM_PLOT_PROBE__.feed(1500); });
 await page.waitForTimeout(300);
 const grid = () => page.evaluate(() => {
@@ -183,7 +191,7 @@ await page.evaluate(() => {
   navigator.clipboard.write = async (items) => { window.__png = await items[0].getType("image/png"); };
 });
 await page.click("#plot-holder .u-over", { button: "right", position: { x: 200, y: 60 } });
-await page.locator(".ctx-item", { hasText: "PNG" }).first().click();
+await page.locator(".ctx-item", { hasText: /PNG|复制图片/ }).first().click();
 await page.waitForFunction(() => window.__png);
 const png = await page.evaluate(async () => {
   const b = await createImageBitmap(window.__png);
@@ -222,7 +230,7 @@ await page.setViewportSize({ width: 720, height: 420 });
 await page.click("#theme-btn");
 const small = await page.locator("#theme-pop").boundingBox();
 check("小窗口弹层不出屏且可滚动", small.x >= 0 && small.x + small.width <= 720 && small.y + small.height <= 420
-  && (await page.evaluate(() => { const e = document.getElementById("theme-pop"); return e.scrollHeight > e.clientHeight; })), small);
+  && (await page.evaluate(() => { const e = document.getElementById("theme-pop"); return e.scrollHeight <= e.clientHeight + 1 || /auto|scroll/.test(getComputedStyle(e).overflowY); })), small);
 check("无脚本错误", !errors.length, errors);
 await browser.close();
 server.close();

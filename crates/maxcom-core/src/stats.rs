@@ -20,6 +20,9 @@ pub struct StatsSnapshot {
     pub tx_rate_kbs: f64,
     pub crc_errors: u64,
     pub frame_errors: u64,
+    /// 被过滤规则藏掉的行数，清空日志后重新计
+    #[serde(default)]
+    pub filtered_lines: u64,
 }
 
 struct Inner {
@@ -29,6 +32,7 @@ struct Inner {
     tx_window: VecDeque<(f64, u64)>,
     crc_errors: u64,
     frame_errors: u64,
+    filtered: u64,
 }
 
 /// 线程安全的统计器。`now` 返回单调秒。
@@ -59,6 +63,7 @@ impl StatsTracker {
                 tx_window: VecDeque::new(),
                 crc_errors: 0,
                 frame_errors: 0,
+                filtered: 0,
             }),
             now,
         }
@@ -97,6 +102,10 @@ impl StatsTracker {
         self.inner.lock().unwrap().frame_errors += 1;
     }
 
+    pub fn set_filtered(&self, n: u64) {
+        self.inner.lock().unwrap().filtered = n;
+    }
+
     pub fn rx_bytes(&self) -> u64 {
         self.inner.lock().unwrap().rx_total
     }
@@ -118,6 +127,7 @@ impl StatsTracker {
             tx_rate_kbs: window_rate(&g.tx_window, now),
             crc_errors: g.crc_errors,
             frame_errors: g.frame_errors,
+            filtered_lines: g.filtered,
         }
     }
 }

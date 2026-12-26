@@ -1,6 +1,7 @@
 // 自绘下拉组件：原生 <select> 的 option 弹层无法完全定制（系统高亮色/边框），
 // 这里用 div 实现；editable 模式 = 可输入 + 候选过滤（波特率等场景）。
 
+import { DESK } from "./skin";
 import { viewH, viewW } from "./viewport";
 
 export interface DropdownItem {
@@ -70,8 +71,8 @@ document.addEventListener(
     if (!openDropdown || !(e.target as Node).contains(openRoot)) return;
     const r = openRoot!.getBoundingClientRect();
     const range = clipRange(openRoot!);
-    // 控件自己滚出了视野：列表没有依附的地方，收起
-    if (openDropdown.parentElement === openRoot && r.bottom > range.top && r.top < range.bottom) placeOpen();
+    // 控件自己滚出了视野：列表没有依附的地方，收起。新界面的列表都在最外层，跟着控件挪
+    if ((DESK || openDropdown.parentElement === openRoot) && r.bottom > range.top && r.top < range.bottom) placeOpen();
     else closeDropdown();
   },
   true,
@@ -182,7 +183,8 @@ export function createDropdown(opts: DropdownOptions): DropdownHandle {
     let range = clipRange(root);
     // 弹层默认留在 .dd 内 absolute 定位；控制条横滚时（爆炸视图、很矮的窗口）会把它裁在条内看不见，
     // 此时移到外层容器。用 absolute 相对容器定位而非 fixed：同处一个 zoom 坐标系，任意缩放下都准确。
-    let host = root.closest<HTMLElement>("#explode-overlay");
+    // 新界面的参数都在窄栏里，列表比栏宽，一律挂到最外层
+    let host = DESK ? document.body : root.closest<HTMLElement>("#explode-overlay");
     if (!host && Math.max(range.bottom - rect.bottom, rect.top - range.top) < Math.min(height, 100)) host = root.closest<HTMLElement>(".session-ui");
     if (host) {
       range = { top: 8, bottom: viewH() - 8 };
@@ -217,15 +219,23 @@ export function createDropdown(opts: DropdownOptions): DropdownHandle {
       value = face.value; // 自由输入即值（波特率）
       open(face.value); // 仅键入时按内容过滤候选
     });
-    face.addEventListener("blur", () => {
-      // 失焦时若精确匹配候选项则取其规范 label
+    const settle = () => {
+      // 若精确匹配候选项则取其规范 label
       const hit = items.find((i) => i.value === face.value || i.label === face.value);
       if (hit) {
         value = hit.value;
         face.value = hit.label;
       }
       commit();
-    });
+    };
+    face.addEventListener("blur", settle);
+    if (DESK)
+      face.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        settle();
+        if (openDropdown === popup) closeDropdown();
+      });
   }
 
   renderLabel();

@@ -2,6 +2,7 @@
 //  - logview 型：渲染 #log-view 接收区 + 工具条。
 //  - terminal 型：渲染 .term-host 终端面板。
 // 验证思路：eval 构建出的 popup bundle（jsdom，url 带 ?session=&type=）。
+import { DIST } from "./ui.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -12,12 +13,12 @@ const check = (name, cond) => {
   cond ? pass++ : fail++;
 };
 
-const readPopupHtml = () => readFileSync("dist/popup.html", "utf8").replace(/<script[^>]*><\/script>/g, "");
-const findPopupBundle = () => readdirSync("dist/assets").find((f) => f.startsWith("popup-") && f.endsWith(".js"));
+const readPopupHtml = () => readFileSync(`${DIST}/popup.html`, "utf8").replace(/<script[^>]*><\/script>/g, "");
+const findPopupBundle = () => readdirSync(`${DIST}/assets`).find((f) => f.startsWith("popup-") && f.endsWith(".js"));
 const readPopupBundle = () => {
   const asset = findPopupBundle();
   if (!asset) return "";
-  return readFileSync(`dist/assets/${asset}`, "utf8")
+  return readFileSync(`${DIST}/assets/${asset}`, "utf8")
     .replaceAll("import.meta", "({ url: 'http://localhost/', env: {} })")
     .replace(/export\s*\{[^}]*\}\s*;?/g, "");
 };
