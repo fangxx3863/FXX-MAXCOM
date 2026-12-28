@@ -72,4 +72,96 @@ await click();
 await sleep(150);
 check("列表里没有的波特率照填的来", (await last()) === 250000);
 
+// 清空和重新连接可以发生在旧连接释放期间。模拟后台最后一批日志晚于清空到达。
+const log = await app.open({ tauri: { delay: { connect: 0, disconnect: 250, open: 10 } } });
+const waitFor = (p, fn, arg) => p.waitForFunction(fn, arg, { timeout: 3500 }).then(() => true, () => false);
+const isUp = () => document.querySelector("#conn-state").classList.contains("on");
+await log.click(cur("[data-page=logview]"));
+await log.click(cur("#connect-btn"));
+await log.waitForFunction(isUp);
+await log.evaluate(() => {
+  const e = window.__ENG, session = Object.keys(e.sess)[0];
+  e.line = (text) => e.emit("conn://entries", {
+    session, epoch_anchor_ms: Date.now(),
+    items: [{ ts_ms: 0, text, segments: [{ text }], raw_hex: "", partial: false, dir: "rx" }],
+  });
+  e.line("old");
+  document.querySelector("#connect-btn").click();
+  document.querySelector("#clear-log").click();
+  e.emit("conn://state", { session, state: { connected: true, label: "stale", phase: "connected" } });
+  e.line("late old tail");
+  document.querySelector("#connect-btn").click();
+});
+await log.waitForFunction(isUp);
+await log.evaluate(() => window.__ENG.line("new first line"));
+await log.waitForFunction(() => document.querySelector("#log-view").textContent.includes("new first line"));
+const rows = await log.locator("#log-view .log-content").allTextContents();
+check("断开后清空再重连：丢弃旧连接尾批，保留新连接首行", rows.join() === "new first line", rows);
+await log.evaluate(() => {
+  document.querySelector("#clear-log").click();
+  window.__ENG.line("still connected");
+});
+check("连接中清空不拦截新日志", await waitFor(log, () => document.querySelector("#log-view").textContent.includes("still connected")));
+
+// 后端已经排空旧队列并开始新连接，若 connected 事件丢失，首行也不能被清屏保护吞掉。
+await log.evaluate(() => {
+  const e = window.__ENG, session = Object.keys(e.sess)[0];
+  const phase = (phase) => e.emit("conn://state", { session, state: { phase, connected: false, label: "" } });
+  phase("disconnected");
+  document.querySelector("#clear-log").click();
+  e.line("stale");
+  phase("connecting");
+  e.line("welcome");
+});
+check("后端开始新连接后，收到已连接事件之前也保留首行", await waitFor(log, () =>
+  document.querySelector("#log-view").textContent.trim() === "welcome" ||
+  (document.querySelector("#log-view .log-content")?.textContent === "welcome" &&
+   document.querySelectorAll("#log-view .log-content").length === 1)));
+
+// 事件丢失时仅修改假后端，等界面主动核对。标签和连接按钮应一起恢复。
+const setBackend = (state) => log.evaluate((st) => {
+  const e = window.__ENG;
+  if (!e.original) {
+    e.original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = (cmd, args) =>
+      cmd === "conn_state" ? Promise.resolve(e.snapshot) : e.original(cmd, args);
+  }
+  e.snapshot = { connected: false, label: "COM3", error: null, attempt: 0, ...st };
+}, state);
+await setBackend({ phase: "disconnected" });
+check("漏掉断开事件后，顶栏和标签自行转灰", await waitFor(log, () =>
+  document.querySelector("#conn-state.off") && document.querySelector(".tab.active .tab-dot.off") &&
+  document.querySelector("#connect-btn").textContent === "连接"));
+await log.evaluate(() => {
+  const e = window.__ENG;
+  e.emit("conn://state", { session: Object.keys(e.sess)[0], state: { connected: false, label: "", phase: "connecting" } });
+});
+await setBackend({ phase: "reconnecting", attempt: 3 });
+check("同为忙碌也校准连接阶段和重试次数", await waitFor(log, () =>
+  document.querySelector("#conn-label").textContent.includes("3") && document.querySelector("#conn-state.busy")));
+await setBackend({ phase: "reconnecting", attempt: 4 });
+check("重试次数单独变化也更新", await waitFor(log, () => document.querySelector("#conn-label").textContent.includes("4")));
+await setBackend({ connected: true, phase: "connected", label: "COM9", kind: "serial" });
+check("漏掉恢复事件后重新亮绿灯", await waitFor(log, isUp));
+await setBackend({ connected: true, phase: "connected", label: "COM12", kind: "serial" });
+check("连接目标变更也能校准", await waitFor(log, () => document.querySelector("#conn-label").textContent.includes("COM12")));
+// 暂扣一次正在进行的核对，先送达新事件，再返回旧快照。
+await log.evaluate(() => {
+  const e = window.__ENG;
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+    if (cmd !== "conn_state" || e.returnOld) return invoke(cmd, args);
+    return new Promise((resolve) => { e.returnOld = () => resolve({ connected: false, label: "", phase: "disconnected" }); });
+  };
+});
+await log.waitForFunction(() => !!window.__ENG.returnOld, null, { timeout: 3500 });
+await log.evaluate(() => {
+  const e = window.__ENG;
+  e.snapshot = { connected: true, label: "COM21", kind: "serial", phase: "connected" };
+  e.emit("conn://state", { session: Object.keys(e.sess)[0], state: e.snapshot });
+  e.returnOld();
+});
+check("晚到的旧查询不能覆盖更新的状态事件", await log.evaluate(isUp) && (await log.textContent("#conn-label")).includes("COM21"));
+await log.context().close();
+
 await app.finish();

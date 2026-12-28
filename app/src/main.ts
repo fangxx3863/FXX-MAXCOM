@@ -279,6 +279,11 @@ function connDotState(connected: boolean, phase: ConnPhase | undefined, hasError
 const smallWindow = () => !IS_MOBILE && window.matchMedia("(max-width: 900px), (max-height: 560px)").matches;
 const lowWindow = () => !IS_MOBILE && window.matchMedia("(max-height: 460px)").matches;
 
+/** 旧后端没有 phase 时，主动核对和事件回调使用同一推断。 */
+function phaseOf(s: ConnState): ConnPhase {
+  return s.phase ?? (s.connected ? "connected" : s.error ? "failed" : "disconnected");
+}
+
 // ══════════════════════════ 单个会话（一个标签页）══════════════════════════
 class SessionApp {
   readonly id: string;
@@ -783,13 +788,18 @@ class SessionApp {
     return this.phase === "connecting" || this.phase === "reconnecting";
   }
 
-  /** 断开 / 取消还没返回（没有在断开时为已完成） */
-  private releasing: Promise<void> = Promise.resolve();
+  /** 断开 / 取消还没返回时，新连接要等它，后台校准也不能提前把旧连接重新点亮。 */
+  private releasing: Promise<void> | null = null;
+  private checkingState = false;
+  /** 上次上报的实际类型，独立于正在编辑的「下次连接」下拉框。 */
+  private linkedKind?: ConnKind;
+  /** 断开后清屏才启用，旧链路仍在排空的日志不应再次进入显示区。 */
+  waitForFreshLog = false;
   /** 正在发起连接：期间的重复点击不理会 */
   private opening = false;
   /** 每次断开 +1：排队等着的连接据此知道自己已被取消 */
   private linkTurn = 0;
-  /** 收到过的状态事件数，见 syncConnState */
+  /** 状态事件和本地主动操作都会使旧查询失效。 */
   private stateSeq = 0;
 
   private async toggleConnect(forceConnect = false) {
@@ -800,7 +810,13 @@ class SessionApp {
       const busy = this.isBusy();
       this.linkTurn++;
       this.setConnPhase("disconnected");
-      this.releasing = this.release(busy, this.releasing);
+      const pending = this.release(busy, this.releasing);
+      this.releasing = pending;
+      try {
+        await pending;
+      } finally {
+        if (this.releasing === pending) this.releasing = null;
+      }
       return;
     }
     if (this.opening) return;
@@ -812,7 +828,7 @@ class SessionApp {
     }
   }
 
-  private async release(cancel: boolean, prev: Promise<void>) {
+  private async release(cancel: boolean, prev: Promise<void> | null) {
     try {
       if (cancel) await this.api.cancelConnect(); // 掐掉进行中的连接尝试
       await this.api.disconnect(); // 断开会话，含自动重连循环
@@ -869,15 +885,34 @@ class SessionApp {
    * 断开 / 连接返回后与引擎核对一次：界面是先变的，引擎的实际状态可能不同
    * （MCP 同时在操作、连接被拒绝时原有连接还在）。查询期间又来了事件就重查，免得用旧结果盖掉新状态。
    */
-  private async syncConnState() {
+  private async syncConnState(background = false) {
+    const turn = this.linkTurn;
     for (let i = 0; i < 5; i++) {
       const seq = this.stateSeq;
       const st = await this.api.connState().catch(() => null);
-      if (!st || !sessions.has(this.id)) return;
-      if (seq !== this.stateSeq) continue;
-      const busy = st.phase === "connecting" || st.phase === "reconnecting";
-      if (st.connected !== this.connected || busy !== this.isBusy()) this.applyConnState(st);
+      if (!st || sessions.get(this.id) !== this || turn !== this.linkTurn) return;
+      if (seq !== this.stateSeq) {
+        if (background) return; // 期间有新事件或用户操作，下次再校准
+        continue;
+      }
+      if (st.connected !== this.connected || phaseOf(st) !== this.phase ||
+          (st.attempt ?? 0) !== this.reconnectAttempt || (st.error ?? null) !== this.lastError ||
+          (st.label && displayLabel(st.label) !== this.stateLabel) ||
+          (st.connected && ((st.notice ?? "") !== this.linkNotice || (st.kind && st.kind !== this.linkedKind)))) {
+        this.applyConnState(st, true);
+      }
       return;
+    }
+  }
+
+  /** 事件仍负责即时反馈。事件漏到时按会话校准，不重叠查询，也不干扰连接或释放。 */
+  async checkConnState() {
+    if (this.opening || this.releasing || this.checkingState) return;
+    this.checkingState = true;
+    try {
+      await this.syncConnState(true);
+    } finally {
+      this.checkingState = false;
     }
   }
 
@@ -1003,12 +1038,18 @@ class SessionApp {
   }
 
   /** 连接状态事件（引擎推送，经全局路由进入） */
-  applyConnState(s: ConnState) {
+  applyConnState(s: ConnState, queried = false) {
+    // 主动断开期间迟到的旧链路事件不能再次点亮绿灯、解开清屏保护或重放 DTR/RTS。
+    // 若断开命令实际失败，release() 会在命令返回后主动核对。
+    if (!queried && this.releasing && (s.connected || s.phase === "reconnecting" || s.phase === "connecting")) return;
     this.stateSeq++;
     const wasConnected = this.connected;
+    // 后端的 connecting 在旧队列排空后发出。即便随后漏掉 connected，也要接住新连接首包。
+    if (!queried && s.phase === "connecting") this.waitForFreshLog = false;
+    const kindChanged = this.linkedKind !== s.kind;
+    this.linkedKind = s.connected ? s.kind : undefined;
     this.connected = s.connected;
-    // 旧后端不带 phase：按 connected/error 兜底推断，行为与改动前一致
-    this.phase = s.phase ?? (s.connected ? "connected" : s.error ? "failed" : "disconnected");
+    this.phase = phaseOf(s);
     this.reconnectAttempt = s.attempt ?? 0;
     // 空 label（连接中/已取消）保留上一次的连接标签，避免顶栏文案闪空
     if (s.label) this.stateLabel = displayLabel(s.label);
@@ -1017,15 +1058,16 @@ class SessionApp {
     // 只在链路确实可用时回填；断开态不回填，让用户的选择留着便于原样重连。
     // 注意只回填**类型**、不动地址输入：那些字段是用户"下一次连接"的填写区，
     // 本次链路的确切目标由顶栏 #conn-label（引擎给的 label）权威表示。
-    if (s.connected && s.kind && s.kind !== this.connKind) {
+    if (s.connected && s.kind && s.kind !== this.connKind && (!queried || kindChanged || !wasConnected)) {
       this.switchConnKind(s.kind, true);
       markSnapDirty(); // 可能是后台标签，定时比对只看当前标签
     }
     this.lastError = s.error ?? null;
     this.linkNotice = (s.connected && s.notice) || "";
     if (s.connected) {
-      // 每次建立都收尾（不看 wasConnected）：自动重连时断开事件可能已被合并掉
-      this.logViewPage.closeOpenRow();
+      this.waitForFreshLog = false;
+      // 实际的连接事件要封行（自动重连的断开事件可能已被合并）；核对到的提示文字变化不封行。
+      if (!queried || !wasConnected || kindChanged) this.logViewPage.closeOpenRow();
     }
     if (!s.connected) this.terminalPage.clear();
     else if (this.isRemoteTerminal()) this.terminalPage.syncPtySize();
@@ -1049,6 +1091,7 @@ class SessionApp {
 
   /** 乐观更新本地连接阶段（点击后立刻反馈，随后被引擎事件覆盖/校正） */
   private setConnPhase(phase: ConnPhase, error: string | null = null) {
+    this.stateSeq++; // 让用户点击之前发出的状态查询失效
     this.phase = phase;
     this.reconnectAttempt = 0;
     if (phase === "connecting") {
@@ -1275,6 +1318,8 @@ class SessionApp {
     });
 
     this.q("#clear-log").addEventListener("click", () => {
+      // 后端会先排空旧连接的日志，再分发新连接状态和首批数据。只拦清空后的旧尾批。
+      this.waitForFreshLog = !this.connected;
       this.logViewPage.clear();
       void this.api.clearLog();
     });
@@ -2953,11 +2998,18 @@ onRaw((e) => {
 });
 onEntries((e) => {
   const s = sessions.get(e.session);
-  if (!s) return;
+  if (!s || s.waitForFreshLog) return;
   s.logViewPage.append(e.batch, e.skipped);
 });
 onState((e) => sessions.get(e.session)?.applyConnState(e.state));
 onOptions((e) => sessions.get(e.session)?.applyOptions(e.options));
+
+// 标签圆点和爆炸视图也显示非活动会话的状态。每秒只读状态，不重新打开设备。
+if (IS_TAURI) {
+  setInterval(() => {
+    for (const s of sessions.values()) void s.checkConnState();
+  }, 1000);
+}
 
 // ── 轮询循环（只处理活动标签；后台标签数据由引擎缓冲，事件照常追加）──
 setInterval(() => {
