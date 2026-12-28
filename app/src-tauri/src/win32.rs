@@ -13,7 +13,8 @@
 //! 返回 `HTMAXBUTTON`，Windows 才会弹出 Snap Layout。
 
 use std::cell::{Cell, OnceCell};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Settings4, ICoreWebView2Settings9,
 };
@@ -26,16 +27,15 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowLongW, IsIconic, SetWindowLongW, SetWindowPos, GWL_STYLE, HTCLOSE,
+    GetAncestor, GetClientRect, GetCursorPos, GetWindowLongW, IsIconic, IsWindowVisible, KillTimer,
+    SetTimer, SetWindowLongW, SetWindowPos, WindowFromPoint, GA_ROOT, GWL_STYLE, HTCLOSE,
     HTMAXBUTTON, HTMINBUTTON, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SWP_FRAMECHANGED,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_POWERBROADCAST, WM_SIZE, WS_CAPTION, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_POWERBROADCAST, WM_SIZE, WM_TIMER, WS_CAPTION,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const SUBCLASS_ID: usize = 0x4D415843; // 'MAXC'
@@ -43,6 +43,9 @@ const SUBCLASS_ID: usize = 0x4D415843; // 'MAXC'
 // 与 app/src/styles.css 中 #win-controls button 的尺寸保持一致（逻辑像素）。
 const CAPTION_BUTTON_WIDTH: f32 = 44.0;
 const CAPTION_BUTTON_HEIGHT: f32 = 38.0;
+const CAPTION_TIMER: usize = SUBCLASS_ID;
+// 主窗口 WebView 的实际像素比包含系统 DPI 和应用缩放。页面尚未就绪时回退到系统 DPI。
+static PIXEL_RATIO: AtomicU32 = AtomicU32::new(0);
 
 // 只有主窗口安装此子类。回调与窗口过程都在窗口线程上，避免在 dwRefData 保存裸指针。
 thread_local! {
@@ -53,6 +56,14 @@ pub fn setup_win32_window<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+
+    window.listen("window://caption-ratio", |event| {
+        if let Ok(ratio) = serde_json::from_str::<f32>(event.payload()) {
+            if ratio.is_finite() && (0.25..=10.0).contains(&ratio) {
+                PIXEL_RATIO.store(ratio.to_bits(), Ordering::Relaxed);
+            }
+        }
+    });
 
     let webview = window.clone();
     if let Err(err) = webview.with_webview(|platform_webview| unsafe {
@@ -127,26 +138,24 @@ pub fn setup_win32_window<R: Runtime>(app: &AppHandle<R>) {
                     HTCLOSE => Some("win-close"),
                     _ => None,
                 };
-                if last.replace(button) == button {
+                // 页面订阅后才上报像素比。启动时指针已经停在按钮上也要补发首次提示。
+                let state = button.map(|id| (id, PIXEL_RATIO.load(Ordering::Relaxed)));
+                if last.replace(state) == state {
                     return;
-                }
-                if button.is_some() {
-                    let mut track = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut track);
                 }
                 let _ = window.emit_to("main", "window://caption-hover", button);
             }));
         });
-        let _ = SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0);
+        if SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0).as_bool() {
+            // WebView2 也可能自己收到鼠标消息，父窗口未必收到 WM_NCMOUSEMOVE。
+            // 子窗口持有鼠标时，向父窗口请求 TME_NONCLIENT 会立即收到“离开”。
+            // 直接按实际位置校准，不依赖这一对消息；仅命中变化时发事件。
+            SetTimer(Some(hwnd), CAPTION_TIMER, 80, None);
+        }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptionButton {
     Minimize,
     Maximize,
@@ -161,26 +170,56 @@ unsafe fn caption_button_at(hwnd: HWND, x: i32, y: i32) -> Option<CaptionButton>
         return None;
     }
 
-    let dpi = GetDpiForWindow(hwnd);
-    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
-    let height = (CAPTION_BUTTON_HEIGHT * scale).round() as i32;
-    let width = (CAPTION_BUTTON_WIDTH * scale).round() as i32;
-    if width <= 0 || y < 0 || y >= height {
+    let mut scale = f32::from_bits(PIXEL_RATIO.load(Ordering::Relaxed));
+    if scale == 0.0 {
+        let dpi = GetDpiForWindow(hwnd);
+        scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    }
+    hit_button(rect.right - rect.left, x, y, scale)
+}
+
+fn hit_button(client_width: i32, x: i32, y: i32, scale: f32) -> Option<CaptionButton> {
+    if x < 0 || x >= client_width || y < 0 || y >= (CAPTION_BUTTON_HEIGHT * scale).round() as i32 {
         return None;
     }
-
-    let from_right = (rect.right - rect.left) - x;
-    if from_right < 0 {
-        None
-    } else if from_right < width {
+    // 边界按离右侧的累计宽度取整，以免分数 DPI 时逐个取整产生偏差。
+    let from_right = client_width - x;
+    let width = CAPTION_BUTTON_WIDTH * scale;
+    if from_right <= width.round() as i32 {
         Some(CaptionButton::Close)
-    } else if from_right < width * 2 {
+    } else if from_right <= (2.0 * width).round() as i32 {
         Some(CaptionButton::Maximize)
-    } else if from_right < width * 3 {
+    } else if from_right <= (3.0 * width).round() as i32 {
         Some(CaptionButton::Minimize)
     } else {
         None
     }
+}
+
+impl CaptionButton {
+    fn hit_code(self) -> u32 {
+        match self {
+            Self::Minimize => HTMINBUTTON,
+            Self::Maximize => HTMAXBUTTON,
+            Self::Close => HTCLOSE,
+        }
+    }
+}
+
+/// 先判断几何位置，再排除被其他窗口遮挡的区域。WindowFromPoint 会触发命中测试，
+/// 只在定时器回调中调用，不能从 WM_NCHITTEST 里递归调用。
+unsafe fn hovered_button(hwnd: HWND) -> Option<CaptionButton> {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || !GetCapture().is_invalid() {
+        return None;
+    }
+    let mut screen = POINT::default();
+    GetCursorPos(&mut screen).ok()?;
+    let mut point = screen;
+    if !ScreenToClient(hwnd, &mut point).as_bool() {
+        return None;
+    }
+    let button = caption_button_at(hwnd, point.x, point.y)?;
+    (GetAncestor(WindowFromPoint(screen), GA_ROOT) == hwnd).then_some(button)
 }
 
 unsafe extern "system" fn window_proc(
@@ -193,8 +232,15 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     // 仅旁听，仍交给系统处理按钮点击及 Windows 11 贴靠布局。
     let hit = match msg {
+        WM_TIMER if wparam.0 == CAPTION_TIMER => {
+            Some(hovered_button(hwnd).map_or(0, CaptionButton::hit_code))
+        }
+        WM_NCDESTROY => {
+            let _ = KillTimer(Some(hwnd), CAPTION_TIMER);
+            None
+        }
         WM_NCMOUSEMOVE => Some(wparam.0 as u32),
-        WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_SIZE => Some(0),
+        WM_NCLBUTTONDOWN | WM_SIZE => Some(0),
         WM_NCACTIVATE if wparam.0 == 0 => Some(0),
         _ => None,
     };
@@ -216,12 +262,7 @@ unsafe extern "system" fn window_proc(
             };
             if ScreenToClient(hwnd, &mut point).as_bool() {
                 if let Some(button) = caption_button_at(hwnd, point.x, point.y) {
-                    let code = match button {
-                        CaptionButton::Minimize => HTMINBUTTON,
-                        CaptionButton::Maximize => HTMAXBUTTON,
-                        CaptionButton::Close => HTCLOSE,
-                    };
-                    return LRESULT(code as isize);
+                    return LRESULT(button.hit_code() as isize);
                 }
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -249,5 +290,31 @@ unsafe extern "system" fn window_proc(
         }
 
         _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hit_button, CaptionButton::*};
+
+    #[test]
+    fn buttons_follow_display_and_webview_scale() {
+        for scale in [0.8_f32, 1.0, 1.25, 1.5, 1.875, 2.0] {
+            let edge = |i: i32| (44.0 * scale * i as f32).round() as i32;
+            let at = |dx| hit_button(1600, 1600 - dx, 10, scale);
+            assert_eq!(at(0), None);
+            assert_eq!(at(1), Some(Close));
+            assert_eq!(at(edge(1)), Some(Close));
+            assert_eq!(at(edge(1) + 1), Some(Maximize));
+            assert_eq!(at(edge(2)), Some(Maximize));
+            assert_eq!(at(edge(2) + 1), Some(Minimize));
+            assert_eq!(at(edge(3)), Some(Minimize));
+            assert_eq!(at(edge(3) + 1), None);
+            assert_eq!(hit_button(1600, 1590, -1, scale), None);
+            assert_eq!(
+                hit_button(1600, 1590, (38.0 * scale).round() as i32, scale),
+                None
+            );
+        }
     }
 }

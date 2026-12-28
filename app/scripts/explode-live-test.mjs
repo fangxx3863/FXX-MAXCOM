@@ -13,7 +13,31 @@ const tip = (id) => page.locator("#" + id).evaluate((b) => {
   const s = getComputedStyle(b, "::after");
   return s.visibility === "visible" && s.content === JSON.stringify(b.title) && s.pointerEvents === "none" ? b.title : "";
 });
+// 不注入任何非客户区消息：WebView 自己收到的鼠标也应显示相同的提示。
+await page.locator("#win-min").hover();
+await sleep(600);
+check("仅 DOM 悬停也显示最小化提示", (await tip("win-min")) === "最小化");
+await page.locator("#win-close").hover();
+await sleep(600);
+check("移动到关闭按钮后只显示关闭提示", (await tip("win-close")) === "关闭" && !(await tip("win-min")));
 await page.mouse.move(300, 300);
+check("指针移出后清理按钮提示", !(await page.locator("#win-controls .nc-hover").count()));
+
+// 桌面端调整显示比例时，更新原生窗口命中测试使用的物理像素比。
+const ratios = await page.evaluate(() => {
+  const changed = () => window.dispatchEvent(new Event("resize"));
+  const saved = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+  Object.defineProperty(window, "devicePixelRatio", { value: 1.5, configurable: true });
+  changed();
+  changed();
+  if (saved) Object.defineProperty(window, "devicePixelRatio", saved);
+  else delete window.devicePixelRatio;
+  changed();
+  return window.__ENG.calls.filter(([cmd, a]) => cmd === "plugin:event|emit" && a.event === "window://caption-ratio")
+    .map(([, a]) => a.payload);
+});
+check("缩放同步给宿主且相同比例不重复通知", ratios.join() === "1,1.5,1", ratios);
+
 check("最小化非客户区立即高亮，提示稍后显示", (await caption("win-min")) === "win-min" && !(await tip("win-min")));
 await sleep(600);
 check("最小化悬浮提示", (await tip("win-min")) === "最小化");
@@ -68,7 +92,16 @@ check("Esc 先收列表，视图还在", (await page.locator(".dd-popup:not(.hid
 
 // ── 圆点 ──
 const id = await page.evaluate(() => Object.keys(window.__ENG.sess)[0]);
-const state = (s) => page.evaluate(([session, st]) => window.__ENG.emit("conn://state", { session, state: st }), [id, s]);
+// 主窗口会定期查询连接状态。模拟掉线时，查询也要和发送给页面的事件一致。
+await page.evaluate((id) => {
+  const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+  api.invoke = (cmd, args) => cmd === "conn_state" && args.session === id && window.__ENG.currentState
+    ? Promise.resolve(window.__ENG.currentState) : invoke(cmd, args);
+}, id);
+const state = (s) => page.evaluate(([session, st]) => {
+  window.__ENG.currentState = st;
+  window.__ENG.emit("conn://state", { session, state: st });
+}, [id, s]);
 await state({ connected: false, label: "COM3", error: "拔掉了", phase: "reconnecting", attempt: 1 });
 check("掉线重连中：圆点变忙", (await dots()).join() === "busy,on", await dots());
 await state({ connected: false, label: "COM3", error: "拔掉了", phase: "failed", attempt: 0 });
