@@ -4,6 +4,33 @@ import { startApp, check, sleep, cur } from "./app-harness.mjs";
 const app = await startApp("爆炸视图回归");
 const page = await app.open({ tauri: true });
 await sleep(80);
+// 非客户区的鼠标由 Win32 处理，浏览器拿不到 :hover。模拟真实窗口事件，鼠标停在页面别处。
+const caption = (id) => page.evaluate((id) => {
+  window.__ENG.emit("window://caption-hover", id);
+  return [...document.querySelectorAll("#win-controls .nc-hover")].map((e) => e.id).join();
+}, id);
+const tip = (id) => page.locator("#" + id).evaluate((b) => {
+  const s = getComputedStyle(b, "::after");
+  return s.visibility === "visible" && s.content === JSON.stringify(b.title) && s.pointerEvents === "none" ? b.title : "";
+});
+await page.mouse.move(300, 300);
+check("最小化非客户区立即高亮，提示稍后显示", (await caption("win-min")) === "win-min" && !(await tip("win-min")));
+await sleep(600);
+check("最小化悬浮提示", (await tip("win-min")) === "最小化");
+check("切到最大化立即收起最小化提示", (await caption("win-max")) === "win-max" && !(await tip("win-min")));
+await sleep(600);
+check("最大化悬浮提示", (await tip("win-max")) === "最大化");
+await page.evaluate(() => {
+  const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+  api.invoke = (cmd, args) => cmd === "plugin:window|is_maximized" ? Promise.resolve(true) : invoke(cmd, args);
+  window.__ENG.emit("tauri://resize", { width: 1280, height: 820 });
+});
+check("最大化后提示与按钮图标一同变成还原", (await tip("win-max")) === "还原" && await page.isVisible("#win-max .icon-restore"));
+await caption("win-close");
+await caption(null);
+await sleep(550);
+check("提早离开不弹出关闭提示", !(await tip("win-close")) && !(await page.locator("#win-controls .nc-hover").count()));
+
 await page.click(cur("#connect-btn"));
 await page.click("#tab-new");
 await sleep(80);
@@ -18,6 +45,11 @@ const isOpen = () => page.isVisible("#explode-overlay");
 const dots = () => page.locator(".explode-tile-live").evaluateAll((n) => n.map((e) => [...e.classList].at(-1)));
 const tabs = () => page.locator("#tabstrip .tab").count();
 await explode();
+check("爆炸视图里关闭键也有非客户区高亮", (await caption("win-close")) === "win-close");
+await sleep(600);
+check("关闭键提示与危险色背景", (await tip("win-close")) === "关闭" &&
+  await page.locator("#win-close").evaluate((b) => getComputedStyle(b).backgroundColor !== "rgba(0, 0, 0, 0)"));
+check("离开非客户区立即消除高亮与提示", !(await caption(null)) && !(await tip("win-close")));
 check("两个已连接的标签各占一格，圆点都亮", (await dots()).join() === "on,on", await dots());
 const TILE = ".explode-tile >> nth=0 >> ";
 

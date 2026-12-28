@@ -23,6 +23,8 @@ const zh: Dict = {
   "tab.new": "新建标签页 (Ctrl+T)",
   "win.min": "最小化",
   "win.maxrestore": "最大化 / 还原",
+  "win.maximize": "最大化",
+  "win.restore": "还原",
   "win.close": "关闭",
 
   // ── 顶栏连接区 ──
@@ -1069,6 +1071,8 @@ const en: Dict = {
   "tab.new": "New tab (Ctrl+T)",
   "win.min": "Minimize",
   "win.maxrestore": "Maximize / Restore",
+  "win.maximize": "Maximize",
+  "win.restore": "Restore",
   "win.close": "Close",
 
   // ── Connection area ──

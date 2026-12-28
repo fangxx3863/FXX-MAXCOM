@@ -56,6 +56,7 @@ windows = { version = "0.61.3", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 # 与 wry 使用的版本保持一致，用于开启 WebView2 的「非客户区支持」，
 # 这是自绘标题栏拿到 Win11 原生 Snap Layout 的前提。

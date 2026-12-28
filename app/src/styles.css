@@ -1075,8 +1075,17 @@ body.tabs-reordering .tab {
   width: 44px; height: auto; border: none; border-radius: 0; background: transparent;
   color: var(--fg-dim); padding: 0;
 }
-#win-controls button:hover { background: var(--hover-ghost); color: var(--fg); }
-#win-controls #win-close:hover { background: var(--danger); color: #fff; }
+#win-controls button:is(:hover, .nc-hover) { background: var(--hover-ghost); color: var(--fg); }
+#win-controls #win-close:is(:hover, .nc-hover) { background: var(--danger); color: #fff; }
+/* 非客户区没有浏览器的原生 title。提示跟着按钮走（爆炸视图也一样），离开立即消失。 */
+#win-controls button.nc-hover { position: relative; }
+#win-controls button.nc-hover::after {
+  content: attr(title); position: absolute; top: calc(100% + 4px); right: 2px; z-index: 10001;
+  padding: 6px 9px; border-radius: var(--r-sm); border: 1px solid var(--border);
+  background: var(--bg2); color: var(--fg); box-shadow: var(--shadow-pop); font-size: var(--fs-sm);
+  pointer-events: none; visibility: hidden; animation: win-tip 0s .45s forwards;
+}
+@keyframes win-tip { to { visibility: visible; } }
 #win-controls button svg { display: block; flex: none; }
 /* 窗口按钮交给系统做命中测试。
    配合 Rust 侧开启的 WebView2 非客户区支持，这块区域会被当作非客户区交还给
