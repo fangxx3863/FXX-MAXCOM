@@ -3633,19 +3633,10 @@ if (IS_TAURI) {
         askingClose = false;
       }
     });
-    // Windows 的非客户区收不到浏览器 hover。只同步显示状态，点击和贴靠仍由系统处理。
+    // WebView2 在同一按钮内微移也可能触发 pointerenter → pointerleave。
+    // .nc-hover 只由原生命中更新，网页自身的悬停交给 CSS :hover。
     const controls = document.getElementById("win-controls")!;
     const buttons = [...controls.querySelectorAll("button")];
-    const showCaption = (id: string | null) => {
-      for (const btn of buttons) btn.classList.toggle("nc-hover", btn.id === id);
-    };
-    // WebView2 在不同系统、页面缩放或初始化阶段可能把指针交给 DOM 或宿主窗口。
-    // 两条路径共用同一组高亮和提示，点击仍走各自原有的处理。
-    for (const btn of buttons) {
-      btn.addEventListener("pointerenter", () => showCaption(btn.id));
-      btn.addEventListener("pointerleave", () => btn.classList.remove("nc-hover"));
-    }
-    window.addEventListener("blur", () => showCaption(null));
     let lastRatio = 0;
     const syncCaptionRatio = () => {
       const ratio = window.devicePixelRatio;
@@ -3654,7 +3645,9 @@ if (IS_TAURI) {
         void win.emit("window://caption-ratio", ratio);
       }
     };
-    void win.listen<string | null>("window://caption-hover", ({ payload }) => showCaption(payload)).then(() => {
+    void win.listen<string | null>("window://caption-hover", ({ payload }) => {
+      for (const btn of buttons) btn.classList.toggle("nc-hover", btn.id === payload);
+    }).then(() => {
       syncCaptionRatio();
       window.addEventListener("resize", syncCaptionRatio);
     });
