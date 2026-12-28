@@ -3581,9 +3581,20 @@ if (IS_TAURI) {
         askingClose = false;
       }
     });
-    void win.isMaximized().then((m) => document.getElementById("win-max")?.classList.toggle("maxed", m));
+    // Windows 的非客户区收不到浏览器 hover。只同步显示状态，点击和贴靠仍由系统处理。
+    const controls = document.getElementById("win-controls")!;
+    void win.listen<string | null>("window://caption-hover", ({ payload }) => {
+      for (const btn of controls.querySelectorAll("button")) btn.classList.toggle("nc-hover", btn.id === payload);
+    });
+    const updateMaximize = async () => {
+      const btn = document.getElementById("win-max")!;
+      const maxed = await win.isMaximized();
+      btn.classList.toggle("maxed", maxed);
+      btn.title = t(maxed ? "win.restore" : "win.maximize");
+    };
+    void updateMaximize();
     void win.onResized(() => {
-      void win.isMaximized().then((m) => document.getElementById("win-max")?.classList.toggle("maxed", m));
+      void updateMaximize();
       scheduleSaveWindowState();
     });
     void win.onMoved(() => {
