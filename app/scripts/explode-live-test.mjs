@@ -21,7 +21,28 @@ await page.locator("#win-close").hover();
 await sleep(600);
 check("移动到关闭按钮后只显示关闭提示", (await tip("win-close")) === "关闭" && !(await tip("win-min")));
 await page.mouse.move(300, 300);
-check("指针移出后清理按钮提示", !(await page.locator("#win-controls .nc-hover").count()));
+check("指针移出后清理按钮提示", !(await tip("win-close")) && !(await page.locator("#win-controls .nc-hover").count()));
+
+// WebView 把指针交给系统时会先后收到两路消息，任一路离开都不应清掉另一路的命中。
+const close = page.locator("#win-close");
+await close.hover();
+await caption("win-close");
+await page.mouse.move(300, 300);
+await sleep(600);
+check("转交给非客户区后 DOM 离开不清除原生命中", (await tip("win-close")) === "关闭" &&
+  await close.evaluate((b) => getComputedStyle(b).backgroundColor !== "rgba(0, 0, 0, 0)"));
+// Windows 的命中没有变化时不会补发事件。模拟键内微移，提示不应重新计时。
+await close.dispatchEvent("pointerenter");
+await close.dispatchEvent("pointerleave");
+check("关闭键内微移时提示持续显示", (await tip("win-close")) === "关闭");
+check("两路都离开才收起关闭提示", !(await caption(null)) && !(await tip("win-close")));
+await caption("win-min");
+await page.locator("#win-min").hover();
+await caption(null);
+await sleep(600);
+check("转交给 DOM 后原生离开不清除网页命中", (await tip("win-min")) === "最小化");
+await page.mouse.move(300, 300);
+check("回到内容区后提示消失", !(await tip("win-min")) && !(await page.locator("#win-controls .nc-hover").count()));
 
 // 桌面端调整显示比例时，更新原生窗口命中测试使用的物理像素比。
 const ratios = await page.evaluate(() => {

@@ -1072,14 +1072,13 @@ body.tabs-reordering .tab {
 .tb-drag { flex: 0 0 auto; width: 36px; }
 #win-controls { display: flex; align-items: stretch; align-self: stretch; }
 #win-controls button {
-  width: 44px; height: auto; border: none; border-radius: 0; background: transparent;
+  position: relative; width: 44px; height: auto; border: none; border-radius: 0; background: transparent;
   color: var(--fg-dim); padding: 0;
 }
 #win-controls button:is(:hover, .nc-hover) { background: var(--hover-ghost); color: var(--fg); }
 #win-controls #win-close:is(:hover, .nc-hover) { background: var(--danger); color: #fff; }
-/* 非客户区没有浏览器的原生 title。提示跟着按钮走（爆炸视图也一样），离开立即消失。 */
-#win-controls button.nc-hover { position: relative; }
-#win-controls button.nc-hover::after {
+/* 提示与高亮共用命中条件。网页和非客户区切换时，只要仍命中同一按钮就保留提示。 */
+#win-controls button:is(:hover, .nc-hover)::after {
   content: attr(title); position: absolute; top: calc(100% + 4px); right: 2px; z-index: 10001;
   padding: 6px 9px; border-radius: var(--r-sm); border: 1px solid var(--border);
   background: var(--bg2); color: var(--fg); box-shadow: var(--shadow-pop); font-size: var(--fs-sm);
