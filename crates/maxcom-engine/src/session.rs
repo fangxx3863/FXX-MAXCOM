@@ -751,7 +751,7 @@ pub struct SessionManager {
     plot: Arc<Mutex<PlotBuffer>>,
     /// 掉线自动重连开关
     auto_reconnect: Arc<AtomicBool>,
-    /// 重连间隔（ms，测试可调小）
+    /// 显式指定的重连起始间隔（ms），0 表示使用该连接类型的默认值。
     reconnect_delay_ms: AtomicU64,
     /// 二进制接收捕获（Some=捕获中，流式写临时文件）
     capture: Arc<Mutex<Option<CaptureSink>>>,
@@ -818,7 +818,7 @@ impl SessionManager {
             events,
             plot: Arc::new(Mutex::new(PlotBuffer::default())),
             auto_reconnect: Arc::new(AtomicBool::new(true)),
-            reconnect_delay_ms: AtomicU64::new(2000),
+            reconnect_delay_ms: AtomicU64::new(0),
             capture: Arc::new(Mutex::new(None)),
             capture_dropped: Arc::new(AtomicU64::new(0)),
             log_capture: Arc::new(Mutex::new(None)),
@@ -1379,7 +1379,7 @@ impl SessionManager {
         let write_r = write.clone();
         let lines_r = lines.clone();
         let auto_r = self.auto_reconnect.clone();
-        let delay_ms = self.reconnect_delay_ms.load(Ordering::Relaxed);
+        let delay_ms = reconnect_base_ms(&config, self.reconnect_delay_ms.load(Ordering::Relaxed));
         let capture_r = self.capture.clone();
         let dropped_r = self.capture_dropped.clone();
         let log_capture_r = self.log_capture.clone();
@@ -2018,6 +2018,19 @@ pub(crate) fn hex_of(bytes: &[u8]) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// 本机设备拔插后尽快跟上。远端登录、探针初始化等开销较大的连接维持原有退避。
+fn reconnect_base_ms(config: &super::transport::ConnConfig, configured: u64) -> u64 {
+    use super::transport::ConnConfig;
+    if configured != 0 {
+        return configured;
+    }
+    match config {
+        ConnConfig::Serial { .. } | ConnConfig::Winusb { .. } | ConnConfig::Hid { .. } => 250,
+        ConnConfig::TcpClient { .. } | ConnConfig::UdpClient { .. } => 500,
+        ConnConfig::Ssh { .. } | ConnConfig::Telnet { .. } | ConnConfig::Rtt { .. } => 2_000,
+    }
+}
+
 /// 自动重连退避：第 n 次尝试前等待的毫秒数。
 /// base、2×、4×、8×…… 上限 15s —— 设备缺失/网络不可达时不要高频重试打日志。
 fn reconnect_backoff_ms(base: u64, attempt: u32) -> u64 {
@@ -2287,6 +2300,23 @@ mod tests {
     use super::*;
     use crate::transport::TransportWrite;
     use std::io;
+
+    #[test]
+    fn reconnect_delays_are_bounded_and_respect_overrides() {
+        let schedule = |value, configured| {
+            let config = serde_json::from_value(value).unwrap();
+            let base = reconnect_base_ms(&config, configured);
+            [1, 2, 3, 4, 100].map(|n| reconnect_backoff_ms(base, n))
+        };
+        let serial = serde_json::json!({"type": "serial", "port": "COM3"});
+        assert_eq!(schedule(serial.clone(), 0), [250, 500, 1000, 2000, 2000]);
+        assert_eq!(schedule(serial, 100), [100, 200, 400, 800, 800]);
+        let tcp = serde_json::json!({"type": "tcp_client", "host": "localhost", "port": 9900});
+        assert_eq!(schedule(tcp, 0), [500, 1000, 2000, 4000, 4000]);
+        let ssh =
+            serde_json::json!({"type": "ssh", "host": "localhost", "port": 22, "username": "demo"});
+        assert_eq!(schedule(ssh, 0), [2000, 4000, 8000, 15000, 15000]);
+    }
 
     #[derive(Default)]
     struct Pins(Vec<(&'static str, bool)>);

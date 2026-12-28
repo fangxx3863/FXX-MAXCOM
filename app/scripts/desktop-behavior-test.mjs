@@ -42,10 +42,12 @@ function boot(storage = {}) {
   const cbs = new Map();
   const listeners = []; // { event, label, id }
   let cbId = 0;
+  // 主动查询与事件看到的是同一份状态，按标签隔离。
+  const states = new Map();
   const on = {
     list_ports: () => [{ device: "/dev/ttyS0", description: "" }],
     list_probes: () => [], list_chips: () => [], list_usb_devices: () => [], list_hid_devices: () => [],
-    conn_state: () => ({ connected: false, label: "" }),
+    conn_state: ({ session }) => states.get(session) ?? { connected: false, label: "" },
     capture_state: () => [false, 0, 0],
     check_patterns: ({ patterns }) => patterns.map((p) => !p.includes("(?=") && !/\($/.test(p)),
     get_stats: () => ({ rx_bytes: 0, tx_bytes: 0, rx_rate_kbs: 0, tx_rate_kbs: 0 }),
@@ -80,7 +82,11 @@ function boot(storage = {}) {
     /** 真实鼠标点击（detail = 1），并像浏览器那样先把焦点给按钮 */
     point: (el) => { el.focus(); fire(el, "click", "MouseEvent", { detail: 1 }); },
     set: (sel, v) => { const el = $(sel); el.value = v; fire(el, "change"); return el; },
-    state: (s, session) => emit("conn://state", { session, state: { connected: false, label: "", error: null, ...s } }),
+    state: (s, session) => {
+      const state = { connected: false, label: "", error: null, ...s };
+      states.set(session, state);
+      emit("conn://state", { session, state });
+    },
     sent: () => calls.filter(([c]) => c === "send").map(([, a]) => a.payload),
     menu: (text) => [...w.document.querySelectorAll(".ctx-menu .ctx-item")].find((i) => i.textContent.includes(text)),
   };
