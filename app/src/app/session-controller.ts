@@ -1154,7 +1154,10 @@ export class SessionApp {
     // 规则面板：初始规则来自标签快照；变更即推本会话引擎，值级持久化交给轮询
     this.rulesPanel = new RulesPanel(this.el, this.api, rules0, this.host.saveTabs);
     // 协议页：传输复用本会话顶部栏连接（发送走 api.send，响应走 onRaw 原始流）
-    this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected && !this.replayReadOnly && !this.serverWithoutPeer);
+    this.protocolPage = new ProtocolPage(
+      this.q("#page-protocol"), this.api, () => this.connected && !this.replayReadOnly && !this.serverWithoutPeer,
+      this.plotPage.appendSignals.bind(this.plotPage),
+    );
     // 工具页：纯前端计算器目录，不依赖连接
     this.toolsPage = new ToolsPage(this.q("#page-tools"));
     this.automation = new AutomationPage(this.q("#page-automation"), this.id,
@@ -1852,6 +1855,7 @@ export class SessionApp {
     this.sender.destroy();
     for (const h of [this.hintTimer, this.quickFilterTimer, this.findInputTimer]) if (h !== null) window.clearTimeout(h);
     this.linkTurn++; // 还在排队的连接作罢
+    this.protocolPage.destroy();
     this.plotPage.destroy();
     this.terminalPage.dispose();
     this.logViewPage.dispose();

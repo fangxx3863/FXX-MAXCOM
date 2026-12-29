@@ -5,6 +5,7 @@
 mod automation;
 pub mod commands;
 pub mod events;
+mod protocol;
 
 #[cfg(feature = "desktop")]
 pub mod mcp;
@@ -79,6 +80,9 @@ pub fn run() {
             #[cfg(feature = "desktop")]
             commands::mcp_set_port,
             commands::encode_text,
+            protocol::can_import_dbc,
+            protocol::can_decode,
+            protocol::can_encode,
             #[cfg(feature = "desktop")]
             commands::list_probes,
             #[cfg(feature = "desktop")]

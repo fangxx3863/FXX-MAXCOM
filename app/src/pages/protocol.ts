@@ -1,5 +1,5 @@
-// 协议页：左侧栏「协议」入口。采用协议注册表（PROTOCOLS）驱动，后续协议（CAN 等）只需在此注册
-// 一项即可出现在顶部切换条中。当前实现 Modbus RTU（见 protocol-modbus.ts）。
+// 协议页：左侧栏「协议」入口。采用协议注册表（PROTOCOLS）驱动，后续协议只需在此注册
+// 一项即可出现在顶部切换条中。当前实现 Modbus RTU、CAN 与 AT。
 // 传输复用当前标签页顶部栏连接（发送走 api.send，响应走 onRaw 原始流），不做二次串口管理。
 //
 // 架构：
@@ -11,15 +11,21 @@
 
 import type { SessionApi } from "../api";
 import { t } from "../i18n";
+import { AtPanel } from "./protocol-at";
+import { CanPanel } from "./protocol-can";
 import { ModbusPanel } from "./protocol-modbus";
 
 export interface ProtoCtx {
   api: SessionApi;
+  plotSignals?: (signals: Readonly<Record<string, number>>) => void;
   getConnected: () => boolean;
 }
 
 export interface ProtoController {
   onRaw?(bytes: Uint8Array): void;
+  onLine?(line: string): void;
+  deactivate?(): void;
+  destroy?(): void;
   setConnected?(on: boolean): void;
   snapshot?(): Record<string, string>;
   applySnapshot?(snap: Record<string, string>): void;
@@ -31,16 +37,11 @@ export interface ProtoDef {
   build: (host: HTMLElement, ctx: ProtoCtx) => ProtoController;
 }
 
-/** CAN 面板：占位，待后续实现（挂载即显示敬请期待）。 */
-function canPanel(host: HTMLElement, _ctx: ProtoCtx): ProtoController {
-  host.innerHTML = `<div class="proto-can empty-state">${t("protocol.canSoon")}</div>`;
-  return {};
-}
-
 /** 协议注册表：顶部切换条按此顺序生成，新增协议在此追加一项即可。 */
 const PROTOCOLS: ProtoDef[] = [
   { id: "modbus", label: () => t("protocol.modbus"), build: (h, c) => new ModbusPanel(h, c) },
-  { id: "can", label: () => t("protocol.can"), build: canPanel },
+  { id: "can", label: () => t("protocol.can"), build: (h, c) => new CanPanel(h, c) },
+  { id: "at", label: () => t("protocol.at"), build: (h, c) => new AtPanel(h, c) },
 ];
 
 export class ProtocolPage {
@@ -58,7 +59,11 @@ export class ProtocolPage {
   private mounted = new Map<string, ProtoController>();
   private pendingSnap: Record<string, string> | null = null;
 
-  constructor(root: HTMLElement, api: SessionApi, getConnected: () => boolean) {
+  private decoder = new TextDecoder();
+  private partial = "";
+  private overflow = false;
+
+  constructor(root: HTMLElement, api: SessionApi, getConnected: () => boolean, private plotSignals?: ProtoCtx["plotSignals"]) {
     this.root = root;
     this.api = api;
     this.getConnected = getConnected;
@@ -103,6 +108,9 @@ export class ProtocolPage {
   }
 
   private select(id: string): void {
+    if (this.activeId === id) return;
+    this.active?.deactivate?.();
+    this.resetLine();
     this.activeId = id;
     for (const btn of this.tabsEl.querySelectorAll<HTMLButtonElement>(".proto-tab"))
       btn.classList.toggle("active", btn.dataset.proto === id);
@@ -113,7 +121,7 @@ export class ProtocolPage {
     if (!ctrl) {
       const def = PROTOCOLS.find((p) => p.id === id)!;
       const host = this.stackEl.querySelector<HTMLElement>(`[data-panel="${id}"]`)!;
-      ctrl = def.build(host, { api: this.api, getConnected: this.getConnected });
+      ctrl = def.build(host, { api: this.api, getConnected: this.getConnected, plotSignals: this.plotSignals });
       this.mounted.set(id, ctrl);
       ctrl.setConnected?.(this.getConnected());
       // 若已有快照（applySnapshot 早于本次挂载），回放该协议子集
@@ -127,9 +135,31 @@ export class ProtocolPage {
   /** 协议页全局路由喂入原始流（仅活动协议消费解析） */
   onRaw(bytes: Uint8Array): void {
     this.active?.onRaw?.(bytes);
+    if (!this.active?.onLine) return;
+    // 设备可能逐字节发送或一次送来多帧。超长行丢到下个边界，不把其尾部误认作新帧。
+    const lines = this.decoder.decode(bytes, { stream: true }).split(/\r\n?|\n/);
+    lines[0] = this.partial + lines[0];
+    const tail = lines.pop()!;
+    for (const line of lines) {
+      if (!this.overflow && line.length <= 4096 && line.trim()) this.active.onLine(line.trim());
+      this.overflow = false;
+    }
+    this.overflow ||= tail.length > 4096;
+    this.partial = this.overflow ? "" : tail;
+  }
+
+  private resetLine() {
+    this.decoder.decode();
+    this.partial = "";
+    this.overflow = false;
+  }
+
+  destroy() {
+    for (const panel of this.mounted.values()) panel.destroy?.();
   }
 
   setConnected(on: boolean): void {
+    if (!on) this.resetLine();
     this.renderStatus(on);
     for (const ctrl of this.mounted.values()) ctrl.setConnected?.(on);
   }
@@ -141,6 +171,13 @@ export class ProtocolPage {
 
   snapshot(): Record<string, string> {
     const out: Record<string, string> = { __active: this.activeId };
+    // 未访问的面板仍处于懒加载状态，不让下次保存丢掉其设置。
+    if (this.pendingSnap) {
+      for (const [key, value] of Object.entries(this.pendingSnap)) {
+        const id = key.split(":")[0];
+        if (!this.mounted.has(id) && PROTOCOLS.some((p) => p.id === id)) out[key] = value;
+      }
+    }
     for (const [id, ctrl] of this.mounted) {
       const s = ctrl.snapshot?.();
       if (!s) continue;
@@ -153,7 +190,7 @@ export class ProtocolPage {
   applySnapshot(snap: Record<string, string>): void {
     this.pendingSnap = snap;
     const act = snap["__active"];
-    if (act && act !== this.activeId && PROTOCOLS.some((p) => p.id === act)) this.select(act);
     for (const [id, ctrl] of this.mounted) ctrl.applySnapshot?.(this.subsetFor(id, snap));
+    if (act && act !== this.activeId && PROTOCOLS.some((p) => p.id === act)) this.select(act);
   }
 }
