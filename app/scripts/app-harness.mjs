@@ -31,7 +31,7 @@ function fakeTauri() {
   const st = (phase, a) => ({ connected: phase === "connected", label: String(a?.port ?? a?.type ?? ""), error: null, phase, attempt: 0, ...(phase === "connected" ? { kind: a.type } : {}) });
   const state = (session, s) => E.emit("conn://state", { session, state: s });
   const cmds = {
-    list_ports: () => E.ports.map((device) => ({ device, description: "" })),
+    list_ports: () => E.ports.map((port) => typeof port === "string" ? { device: port, description: "" } : port),
     list_probes: () => E.probes, list_usb_devices: () => E.usb, list_hid_devices: () => E.hid, list_chips: () => [],
     check_patterns: ({ patterns }) => patterns.map(() => true),
     conn_state: ({ session }) => { const s = S(session); return s.active ? st("connected", s.active) : st(s.attempt ? "connecting" : "disconnected"); },

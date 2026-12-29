@@ -26,9 +26,16 @@ hidapi = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_System_Registry",
+] }
+
 [features]
 default = ["serial"]
-serial = ["dep:serialport"]
+serial = ["dep:serialport", "dep:windows-sys"]
 rtt = ["dep:probe-rs"]
 # USB 原始传输（winusb）+ HID 传输（桌面端启用；移动端不编译，避免 Android 链接问题）
 usb = ["dep:nusb", "dep:hidapi"]

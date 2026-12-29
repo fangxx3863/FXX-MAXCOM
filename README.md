@@ -17,6 +17,7 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 ## ✨ 功能
 
 - **终端（Terminal）** — 交互式终端，基于 xterm.js 的 ANSI 解析渲染，击键直传。
+- **串口名称** — 在「设置 → 串口显示名称」选择自动、系统友好名称或 USB 产品名（iProduct）。Windows 自动模式遇到通用名称时优先显示产品名，保留 COM 号；切换名称不会断开连接。
 - **收发（Log View）** — 传统串口助手：时间戳（三格式）、自动染色、行过滤、HEX 显示、自动滚动、智能分包。
 - **绘图（Plot）** — 实时波形，滚轮 / 拖动缩放平移、冻结、双光标测量、CSV / PNG 导出。两种模式：**逐点**（来一条加一条）与**分包**（来一组整组重画，适合设备端算好的 FFT 等）。文本日志自动识别名称、数值与单位，也支持 Simple Binary 与自定义帧。
 - **统计（Stats）** — RX / TX / 速率与通道指标仪表盘。
@@ -134,6 +135,7 @@ MAXCOM is a cross-platform desktop tool for embedded and field debugging, with a
 ## ✨ Features
 
 - **Terminal** — interactive terminal with xterm.js ANSI parsing/rendering and direct keystroke passthrough.
+- **Serial port names** — Under Settings → Serial port display name, choose Auto, System friendly name or USB product name (iProduct). On Windows, Auto prefers the product name for generic ports. Changing the label keeps the COM number and the current connection.
 - **Log View** — classic serial assistant: timestamps (three formats), auto-coloring, line filtering, HEX display, auto-scroll, smart packet framing.
 - **Plot** — real-time waveform with wheel / drag zoom and pan, freeze, two-cursor measurement and CSV / PNG export. Two modes: **Stream** (append each record) and **Package** (redraw a whole array at once, e.g. an FFT computed on the device). Text logs are parsed for names, values and units automatically; Simple Binary and custom frames are also supported.
 - **Stats** — RX / TX / rate and channel-metric dashboard.

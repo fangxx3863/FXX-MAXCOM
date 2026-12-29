@@ -46,7 +46,9 @@ type ExplodeLayout = "master" | "grid" | "dwindle";
 type ExplodeType = "terminal" | "logview";
 
 // ── 设置（全局共享：字体/字号/配色跨标签一致）──
+type PortNameMode = "auto" | "system" | "product";
 interface AppSettings {
+  portName: PortNameMode;
   logSize: number;
   logFamily: string;
   termSize: number;
@@ -80,6 +82,7 @@ interface AppSettings {
   numFmtDigits: NumFmtDigits;
 }
 const DEFAULT_SETTINGS: AppSettings = {
+  portName: "auto",
   logSize: 12.5,
   logFamily: 'Consolas, "Cascadia Mono", monospace',
   termSize: 14,
@@ -110,6 +113,7 @@ function loadSettings(): AppSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<AppSettings>;
     const st = { ...DEFAULT_SETTINGS, ...raw };
+    if (st.portName !== "system" && st.portName !== "product") st.portName = "auto";
     // 数值显示格式存的是「每模式一份位数」的对象：旧库没有这两个字段、或被手改成脏值时，
     // 统一在入口收敛一次，后面各处就能假定它合法（见 numfmt.normalizeNumFmt）
     const nf = normalizeNumFmt({ mode: st.numFmtMode, digits: st.numFmtDigits });
@@ -219,15 +223,22 @@ function shortPortName(device: string): string {
   return m ? m[0] : base;
 }
 
-/** 串口下拉标签：避免 Windows "COM14 | WCH-Link SERIAL (COM14)" 重复显示 COM 号 */
+/** 仅替换显示文字。设备标识、重连和发送始终用原始 device。 */
 function formatPortLabel(p: PortInfo): string {
   const dev = shortPortName(p.device);
-  const desc = (p.description || "").trim();
+  const system = (p.description || "").trim();
+  const product = p.usb_product?.trim();
+  const mode = currentSettings.portName;
+  // 系统标志覆盖 Windows 本地化的通用驱动。另兼容仅提供名称的枚举结果。
+  const generic = !system || p.system_generic || system.toLowerCase() === dev.toLowerCase() ||
+    /^USB\s*(?:Serial (?:Device|Port)|串行设备|串列裝置|序列裝置|串口)(?:\s*[(（]COM\d+[)）])?$/i.test(system);
+  const desc = product && (mode === "product" || (mode === "auto" && generic)) ? product : system;
   if (!desc) return dev;
-  const dl = desc.toLowerCase();
-  const dvl = dev.toLowerCase();
-  const pvl = p.device.toLowerCase();
-  if (dl.includes(dvl) || dl.includes(pvl)) return desc;
+  // COM1 与 COM10 不能按子串去重。
+  const hasPort = /^COM\d+$/i.test(dev)
+    ? new RegExp("\\b" + dev + "\\b", "i").test(desc)
+    : desc.toLowerCase().includes(dev.toLowerCase());
+  if (hasPort) return desc;
   return `${dev} | ${desc}`;
 }
 
@@ -723,11 +734,24 @@ class SessionApp {
     if (cur) this.tcpHostDd.setValue(cur);
   }
 
+  private ports: PortInfo[] = [];
+  private portRefresh = 0;
+
+  renderPorts() {
+    const selected = PORT_INFO.get(this.portDd.value);
+    setDeviceItems(this.portDd, "port",
+      this.ports.map((p) => ({ value: p.device, label: formatPortLabel(p) })),
+      selected && formatPortLabel(selected));
+  }
+
   async refreshPorts() {
+    const turn = ++this.portRefresh;
     try {
       const ports = await this.api.listPorts();
-      for (const p of ports) PORT_NAMES.set(p.device, p.description || "");
-      setDeviceItems(this.portDd, "port", ports.map((p) => ({ value: p.device, label: formatPortLabel(p) })));
+      if (turn !== this.portRefresh) return;
+      this.ports = ports;
+      for (const p of ports) PORT_INFO.set(p.device, p);
+      this.renderPorts();
     } catch {
       /* 浏览器演示模式由 mock 提供 */
     }
@@ -1840,7 +1864,7 @@ class SessionApp {
     return this.newlineDd.value.split("\\r").join(String.fromCharCode(13)).split("\\n").join(String.fromCharCode(10));
   }
   private captureBaseName(device: string): string {
-    return this.customName || PORT_NAMES.get(device) || shortPortName(device) || device;
+    return this.customName || PORT_INFO.get(device)?.description || shortPortName(device) || device;
   }
 
   /** 捕获文件名里的设备标识：按当前实际连接类型取，而非串口下拉的残留值。
@@ -2268,6 +2292,7 @@ class SessionApp {
 
   // ── 设置页输入框（每会话一份 DOM，值全局同步）──
   applySettingsInputs(st: AppSettings) {
+    this.q<HTMLSelectElement>("#set-port-name").value = st.portName;
     (this.q("#set-log-size") as HTMLInputElement).value = String(st.logSize);
     (this.q("#set-log-family") as HTMLSelectElement).value = st.logFamily;
     (this.q("#set-term-size") as HTMLInputElement).value = String(st.termSize);
@@ -2387,6 +2412,8 @@ class SessionApp {
   }
 
   wireSettings() {
+    const portName = this.q<HTMLSelectElement>("#set-port-name");
+    portName.addEventListener("change", () => saveSettings({ ...currentSettings, portName: portName.value as PortNameMode }));
     const logSizeInput = this.q<HTMLInputElement>("#set-log-size");
     const logFamilySel = this.q<HTMLSelectElement>("#set-log-family");
     const termSizeInput = this.q<HTMLInputElement>("#set-term-size");
@@ -2557,8 +2584,8 @@ function flashCopyLabel(btn: HTMLButtonElement): void {
   }, 1200);
 }
 
-/** 串口 device → 制造商/产品名（来自 listPorts 的 description，用于捕获文件名） */
-const PORT_NAMES = new Map<string, string>();
+/** 拔出后仍能按当前显示策略标注上次选中的端口。 */
+const PORT_INFO = new Map<string, PortInfo>();
 
 /** 这些标签页里有没有未保存的捕获。以引擎为准：AI 发起的、页面重新加载之前开始的都算 */
 async function anyCapturing(ids: Iterable<string>): Promise<boolean> {
@@ -3150,7 +3177,12 @@ function pickTheme(theme: string) {
 }
 
 function saveSettings(st: AppSettings) {
+  const renamePorts = currentSettings.portName !== st.portName;
   currentSettings = st;
+  if (renamePorts) {
+    // 直接用各标签页缓存的枚举结果改名，不重新扫描设备，也不重连。
+    for (const s of sessions.values()) s.renderPorts();
+  }
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(st));
   applySettingsToAll();
   // 爆炸视图的显示页/布局取自 currentSettings，只在打开时读取一次；

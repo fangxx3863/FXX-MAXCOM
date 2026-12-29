@@ -10,7 +10,18 @@ use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
+#[cfg(any(windows, test))]
+mod usb_names;
+
 pub fn discover() -> Vec<PortInfo> {
+    let ports = discover_for_identity();
+    #[cfg(windows)]
+    let ports = usb_names::with_products(ports);
+    ports
+}
+
+/// 重连和固件传输只需原有身份信息，不查询额外的 Windows 显示属性。
+pub(super) fn discover_for_identity() -> Vec<PortInfo> {
     serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
@@ -54,6 +65,8 @@ pub fn discover() -> Vec<PortInfo> {
             PortInfo {
                 device: p.port_name,
                 description,
+                usb_product: None,
+                system_generic: false,
                 port_type,
                 vid,
                 pid,

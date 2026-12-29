@@ -8,7 +8,7 @@
 //! - 例外：刚给它传完固件，应用启动后换成另一个 VID/PID 是常事，允许认它一次（见 [`PortMemory::flashed`]）；
 //! - 查不到 USB 身份的端口：和从前一样，只认名字。
 
-use super::{discover_serial_ports, ConnConfig, PortInfo};
+use super::{ConnConfig, PortInfo};
 use std::io;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -96,10 +96,16 @@ fn describe(id: &UsbId) -> String {
 }
 
 fn list_ports() -> Vec<PortInfo> {
-    #[allow(unused_mut)]
-    let mut ports = discover_serial_ports();
+    #[cfg(feature = "serial")]
+    let ports = super::serial::discover_for_identity();
+    #[cfg(not(feature = "serial"))]
+    let ports = Vec::new();
     #[cfg(test)]
-    ports.extend(tests::PLUGGED.lock().unwrap().iter().cloned());
+    let ports = {
+        let mut ports = ports;
+        ports.extend(tests::PLUGGED.lock().unwrap().iter().cloned());
+        ports
+    };
     ports
 }
 
@@ -290,6 +296,8 @@ pub(crate) mod tests {
         PortInfo {
             device: name.into(),
             description: String::new(),
+            usb_product: None,
+            system_generic: false,
             port_type: "usb".into(),
             vid: Some(0x1A86),
             pid: Some(pid),
@@ -307,6 +315,16 @@ pub(crate) mod tests {
             port_type: "unknown".into(),
             ..usb(name, 0, "", 0)
         }
+    }
+
+    #[test]
+    fn display_names_are_not_reconnect_identity() {
+        let mut device = usb("COM7", 0x5740, "SN-A", 2);
+        let original = UsbId::of(&device);
+        device.usb_product = Some("Custom board".into());
+        device.description = "USB Serial Device (COM7)".into();
+        device.system_generic = true;
+        assert_eq!(UsbId::of(&device), original);
     }
 
     #[test]
