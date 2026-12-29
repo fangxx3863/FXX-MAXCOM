@@ -231,6 +231,9 @@ const zh: Dict = {
   "send.mode.text": "文本",
   "send.mode.hex": "HEX",
   "send.newline.none": "无换行",
+  "send.checksum": "校验",
+  "send.checksum.off": "关闭",
+  "send.checksum.title": "普通、定时和多字符串发送时，按正文的 UTF-8 或 HEX 字节计算校验。校验字节加在自动换行之前，小端时仅倒序校验字节。",
 
   // ── 多字符串面板 ──
   "multistr.loop": "循环发送",
@@ -1266,6 +1269,9 @@ const en: Dict = {
   "send.mode.text": "Text",
   "send.mode.hex": "HEX",
   "send.newline.none": "No newline",
+  "send.checksum": "Checksum",
+  "send.checksum.off": "Off",
+  "send.checksum.title": "For manual, timed and multi-string sends, calculate over UTF-8 or HEX data and append the checksum before the automatic line ending. Little endian reverses only the checksum bytes.",
 
   "multistr.loop": "Loop send",
   "multistr.empty": "No entries yet. Press Add to create one.",

@@ -146,6 +146,11 @@
                 </div>
                 <div class="send-row send-actions">
                   <span class="ctl"><span data-i18n="log.newline">换行</span> <div id="send-newline-dd" class="inline-dd"></div></span>
+                  <div class="ctl" data-i18n-title="send.checksum.title">
+                    <span data-i18n="send.checksum">校验</span>
+                    <div id="send-checksum-dd"></div>
+                    <div id="send-endian-dd"></div>
+                  </div>
                   <label class="chk"><input id="timer-send" type="checkbox" /><span data-i18n="log.timer">定时</span></label>
                   <input id="timer-ms" type="number" min="10" max="86400000" value="1000" title="定时发送间隔(ms)" data-i18n-title="log.timer.ms" /><span class="unit">ms</span>
                   <label class="chk" title="点击收发区后键盘直接发送到设备（类似终端）" data-i18n-title="log.direct.title"><input id="direct-input" type="checkbox" /><span data-i18n="log.direct">直通</span></label>
