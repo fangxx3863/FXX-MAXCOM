@@ -206,11 +206,17 @@ pub enum FlowControl {
 /// 发现串口信息（P4 端口页枚举用；MCP `list_serial_ports` 复用同一枚举）。
 ///
 /// `device`/`description` 为历史契约字段，恒存在；其余为 USB 端口专有细节，
-/// 一律 `Option` 且缺省不序列化 —— 前端既有 `PortInfo` 消费点无需改动。
+/// 旧版记录中没有的字段均带默认值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortInfo {
     pub device: String,
     pub description: String,
+    /// Windows 物理 USB 节点的总线报告名称，仅供界面展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_product: Option<String>,
+    /// 系统通用驱动生成的默认名称，未被用户或厂商重命名。
+    #[serde(default)]
+    pub system_generic: bool,
     /// 端口类型："usb" | "pci" | "bluetooth" | "unknown"
     #[serde(default)]
     pub port_type: String,

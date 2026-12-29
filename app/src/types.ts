@@ -106,6 +106,8 @@ export interface ChipFamilyInfo {
 export interface PortInfo {
   device: string;
   description: string;
+  usb_product?: string;
+  system_generic?: boolean;
 }
 
 export interface SendPayload {

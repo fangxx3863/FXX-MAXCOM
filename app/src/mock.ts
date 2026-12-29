@@ -55,7 +55,8 @@ export interface MockApi {
 const DEMO_PORTS: PortInfo[] = [
   { device: "COM3", description: "USB-SERIAL CH340 (demo)" },
   { device: "COM7", description: "Standard Serial over Bluetooth (demo)" },
-  { device: "COM11", description: "STMicroelectronics ST-LINK VCP (demo)" },
+  { device: "COM11", description: "STMicroelectronics ST-LINK VCP (demo)", usb_product: "ST-LINK Debug (demo)" },
+  { device: "COM12", description: "USB Serial Device (COM12)", usb_product: "MAXCOM Sensor (demo)", system_generic: true },
 ];
 
 /** 演示用 USB 设备（winusb 传输下拉；与真实链路同 DTO 形态） */

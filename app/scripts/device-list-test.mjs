@@ -1,5 +1,6 @@
 // 回归（真实浏览器 + 假后端）：刷新设备列表绝不悄悄换设备；重启后设备、接口、探针列表照原样恢复。
 import { startApp, check, sleep, cur } from "./app-harness.mjs";
+import { testPortNames } from "./port-name-test.mjs";
 
 const USB = (serial, ifaces) => ({ vid: 0x1234, pid: 0x5678, manufacturer: "", product: "", serial, interfaces: ifaces.map((number) => ({ number, class: 255, subclass: 0, protocol: 0 })) });
 const HID = (serial) => ({ vid: 0x1a86, pid: 0xfe01, manufacturer: "", product: "KB", serial, usage_page: 0xff00, usage: 1, interface_number: 0 });
@@ -140,4 +141,5 @@ await toggleHex();
 await sleep(1400);
 check("HEX 显示开着时重启，关掉后分包方式还原", picked === "line" && /超时分包/.test(forced) && (await mode()) === "line", [picked, forced, await mode()]);
 
+await testPortNames(app);
 await app.finish();

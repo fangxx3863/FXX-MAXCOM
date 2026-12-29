@@ -313,7 +313,7 @@ impl MaxcomMcp {
     #[tool(
         name = "list_serial_ports",
         description = "列出本机串口，含 device（如 COM3、/dev/ttyUSB0）、描述、USB VID/PID、\
-                       序列号、厂商与端口类型。连接串口前先用它确认 port 字段的确切取值。"
+                       序列号、厂商与端口类型。Windows 可额外返回 usb_product（USB 产品名）。连接串口前先用它确认 port 字段的确切取值。"
     )]
     pub async fn list_serial_ports(&self) -> Result<String, String> {
         json(&blocking(transport::discover_serial_ports).await?)

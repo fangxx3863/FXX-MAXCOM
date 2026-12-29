@@ -950,6 +950,8 @@ mark.find-mark {
 }
 .set-label { color: var(--fg-dim); white-space: nowrap; }
 .set-field input[type="number"], .set-field select { width: 170px; flex: 0 1 170px; min-width: 0; }
+.port-name-field { flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+#set-port-name { flex-basis: 214px; width: 214px; }
 .set-note { color: var(--fg-dim); font-size: var(--fs-sm); line-height: 1.55; margin-top: var(--sp-1); }
 .set-note + .set-field { margin-top: var(--sp-1); }
 .set-note:empty { display: none; }

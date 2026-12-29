@@ -46,7 +46,7 @@ function fakeTauri() {
     if (notify) state(session, st("connected", s.active));
   };
   const cmds = {
-    list_ports: () => E.ports.map((device) => ({ device, description: "" })),
+    list_ports: () => E.ports.map((port) => typeof port === "string" ? { device: port, description: "" } : port),
     list_probes: () => E.probes, list_usb_devices: () => E.usb, list_hid_devices: () => E.hid, list_chips: () => [],
     check_patterns: ({ patterns }) => patterns.map(() => true),
     conn_state: ({ session }) => { const s = S(session); return s.active ? st("connected", s.active) : st(s.attempt ? "connecting" : "disconnected"); },
