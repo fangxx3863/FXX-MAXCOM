@@ -1216,7 +1216,7 @@ class SessionApp {
       this.api,
     );
     // 规则面板：初始规则来自标签快照；变更即推本会话引擎，值级持久化交给轮询
-    this.rulesPanel = new RulesPanel(this.el, this.api, rules0, () => {});
+    this.rulesPanel = new RulesPanel(this.el, this.api, rules0, saveTabs);
     // 协议页：传输复用本会话顶部栏连接（发送走 api.send，响应走 onRaw 原始流）
     this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected);
     // 工具页：纯前端计算器目录，不依赖连接

@@ -60,6 +60,7 @@ async function partB() {
   const w = dom.window;
   globalThis.window = w;
   globalThis.document = w.document;
+  globalThis.getComputedStyle = w.getComputedStyle.bind(w);
   globalThis.HTMLElement = w.HTMLElement;
   globalThis.HTMLInputElement = w.HTMLInputElement;
   globalThis.HTMLButtonElement = w.HTMLButtonElement;
@@ -80,7 +81,7 @@ async function partB() {
   const sentColors = [];
   const api = {
     setFilters: () => Promise.resolve(),
-    setColorRules: (m, ay, rules) => { sentColors.push({ m, ay, rules }); return Promise.resolve(); },
+    setColorRules: (m, ay, rules, builtins) => { sentColors.push({ m, ay, rules, builtins }); return Promise.resolve(); },
   };
   const root = document.createElement("div");
   root.innerHTML = `
@@ -89,10 +90,12 @@ async function partB() {
     <button id="color-add"></button><button id="color-clear"></button>
     <div id="flt-rows"></div><div id="color-rows"></div>
     <label class="chk"><input id="color-master" type="checkbox" checked /></label>
+    <label class="chk"><input id="color-builtins" type="checkbox" /></label>
     <label class="chk"><input id="color-yield" type="checkbox" checked /></label>`;
   document.body.appendChild(root);
   const q = (s) => root.querySelector(s);
-  new RulesPanel(root, api, {}, () => {});
+  const panel = new RulesPanel(root, api, {}, () => {});
+  check("旧配置默认启用系统染色", q("#color-builtins").checked && sentColors.at(-1).builtins);
 
   q("#color-add").dispatchEvent(new w.Event("click", { bubbles: true }));
   const row = root.querySelector(".color-row");
@@ -113,6 +116,15 @@ async function partB() {
   (t.find((i) => i.textContent === "正则")).dispatchEvent(new w.Event("click", { bubbles: true }));
   const payload2 = sentColors[sentColors.length - 1].rules.find((r) => r.name === "u0");
   check("正则模式：pattern 原样不动", payload2.pattern === "[D]");
+  q("#color-builtins").click();
+  const latest = sentColors.at(-1);
+  check("关闭系统染色不改变用户规则、总开关和 ANSI", latest.builtins === false && latest.m && latest.ay &&
+    latest.rules[0]?.pattern === "[D]");
+  const copy = root.cloneNode(true);
+  new RulesPanel(copy, api, panel.snapshot(), () => {});
+  check("新面板恢复系统染色开关", !copy.querySelector("#color-builtins").checked && sentColors.at(-1).builtins === false);
+  q("#color-builtins").click();
+  check("重新开启时另一个面板保持原设置", sentColors.at(-1).builtins && !copy.querySelector("#color-builtins").checked);
 }
 
 partA();

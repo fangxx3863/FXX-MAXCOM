@@ -26,7 +26,7 @@ export interface MockApi {
   resizePty(cols: number, rows: number): Promise<void>;
   setLogOptions(o: { idle_timeout_ms: number; timestamp_mode: string; encoding: string }): Promise<void>;
   setFilters(rules: unknown[]): Promise<void>;
-  setColorRules(master: boolean, ansiYield: boolean, rules: unknown[]): Promise<void>;
+  setColorRules(master: boolean, ansiYield: boolean, rules: unknown[], builtins?: boolean): Promise<void>;
   clearLog(): Promise<void>;
   getStats(): Promise<StatsSnapshot>;
   setPlotFormat(fmt: DataFormat): Promise<void>;
@@ -104,7 +104,7 @@ export const DEMO_HID_DEVICES: HidDeviceInfo[] = [
   },
 ];
 
-const LINES: Array<{ segs: ColoredSegment[] }> = [
+const LINES: Array<{ segs: ColoredSegment[]; ansi?: boolean }> = [
   { segs: [{ text: "[D] gc pass 3 freed 2048", fg: "gray" }] },
   { segs: [{ text: "[I] service netd started pid=421", fg: undefined }] },
   { segs: [{ text: "[W] cpu load high", fg: "yellow" }] },
@@ -121,6 +121,7 @@ const LINES: Array<{ segs: ColoredSegment[] }> = [
   },
   { segs: [{ text: "samples 3.14 -2.5e3 0xFF 42 done", fg: undefined }] },
   {
+    ansi: true,
     // 模拟"ANSI 让位"后的日志形态：提示符绿色段 + 普通文本段
     segs: [
       { text: "root@maxcom:~$", fg: "green" },
@@ -334,7 +335,10 @@ class MockBackend implements MockApi {
     }) as never[];
   }
 
-  async setColorRules(_master: boolean, _ansiYield: boolean, _rules: unknown[]) {}
+  private demoColors = { builtins: true, ansi: true };
+  async setColorRules(master: boolean, ansiYield: boolean, _rules: unknown[], builtins = true) {
+    this.demoColors = { builtins: master && builtins, ansi: master && ansiYield };
+  }
 
   async setPlotBuffer(capacity: number) {
     this.plot.setCapacity(capacity);
@@ -408,11 +412,12 @@ class MockBackend implements MockApi {
     }
     if (show) {
       this.ts += 40 + Math.floor(Math.random() * 120);
+      const colored = pick.ansi ? this.demoColors.ansi : this.demoColors.builtins;
       const rawBytes = new TextEncoder().encode(text);
       const rawHex = [...rawBytes].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
       const batch: EntriesBatch = {
         epoch_anchor_ms: this.startWall,
-        items: [{ ts_ms: this.ts, text, segments: pick.segs, raw_hex: rawHex }],
+        items: [{ ts_ms: this.ts, text, segments: colored ? pick.segs : [{ text }], raw_hex: rawHex }],
       };
       this.logCapture?.feed(batch);
       emitEntries(this.session, batch);
