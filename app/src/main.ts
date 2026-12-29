@@ -8,6 +8,7 @@ import { defaultPort, formatRttAddress, isUserPort, parsePort, parseHexAddress, 
 import type { ConnConfig, ConnKind, ConnPhase, ConnState, HidDeviceInfo, McpStatus, PlotSnapshotDto, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
 import { DEFAULT_NUM_FMT, NUM_FMT_LIMITS, clampDigits, formatNumber, isNumFmtMode, normalizeNumFmt, type NumFmt, type NumFmtDigits, type NumFmtMode } from "./numfmt";
 import { closeDropdown, createDropdown, type DropdownHandle } from "./dropdown";
+import { checkedHex, SEND_CHECKSUMS } from "./send-checksum";
 import { setDeviceItems } from "./devicelist";
 import { flattenChips, withAuto } from "./chips";
 import { openContextMenu, commonEditItems, writeClipboard, type CtxItem } from "./contextmenu";
@@ -351,6 +352,8 @@ class SessionApp {
   chipDd!: DropdownHandle;
   newlineDd!: DropdownHandle;
   sendModeDd!: DropdownHandle;
+  private sendChecksumDd!: DropdownHandle;
+  private sendEndianDd!: DropdownHandle;
   plotControls!: PlotControls;
 
   historyIdx = -1;
@@ -1612,6 +1615,26 @@ class SessionApp {
     });
     this.q("#send-newline-dd").replaceWith(this.newlineDd.el);
 
+    this.sendChecksumDd = createDropdown({
+      items: [{ value: "none", label: t("send.checksum.off") }, ...SEND_CHECKSUMS],
+      onChange: () => {
+        this.syncSendEndian();
+        saveTabs();
+      },
+    });
+    this.sendEndianDd = createDropdown({
+      items: [
+        { value: "big", label: t("plot.endian.big") },
+        { value: "little", label: t("plot.endian.little") },
+      ],
+      onChange: saveTabs,
+    });
+    this.sendChecksumDd.el.id = "send-checksum-dd";
+    this.sendEndianDd.el.id = "send-endian-dd";
+    this.q("#send-checksum-dd").replaceWith(this.sendChecksumDd.el);
+    this.q("#send-endian-dd").replaceWith(this.sendEndianDd.el);
+    this.syncSendEndian();
+
     this.sendModeDd = createDropdown({
       items: [
         { value: "text", label: t("send.mode.text") },
@@ -1754,12 +1777,9 @@ class SessionApp {
     const sendInput = this.q<HTMLTextAreaElement>("#send-input");
     const content = textOverride ?? sendInput.value;
     if (!content) return;
-    const payload =
-      this.sendModeDd.value === "hex"
-        ? { hex: content.trim(), newline: this.realNewline(), echo: this.localEchoOn() }
-        : { text: content, newline: this.realNewline(), echo: this.localEchoOn() };
     try {
-      await this.api.send(payload);
+      const hex = this.sendModeDd.value === "hex";
+      await this.sendFrame(hex ? content.trim() : content, hex, this.realNewline());
       if (!textOverride) {
         pushHistory(content);
         this.historyIdx = -1;
@@ -1767,6 +1787,24 @@ class SessionApp {
     } catch (e) {
       this.setHint(t("log.send.error", { e }));
     }
+  }
+
+  private syncSendEndian() {
+    const option = SEND_CHECKSUMS.find((c) => c.value === this.sendChecksumDd.value);
+    this.sendEndianDd.el.classList.toggle("hidden", !option || option.width === 8);
+  }
+
+  /** 只处理成帧发送。直通按键、原始文件、终端和协议页各走原路径。 */
+  private async sendFrame(content: string, hex: boolean, newline: string) {
+    const echo = this.localEchoOn();
+    const option = SEND_CHECKSUMS.find((c) => c.value === this.sendChecksumDd.value);
+    if (!option) {
+      await this.api.send(hex ? { hex: content, newline, echo } : { text: content, newline, echo });
+      return;
+    }
+    const frame = checkedHex(content, hex, option, this.sendEndianDd.value === "little");
+    if (!frame) throw t("tools.checksum.badHex");
+    await this.api.send({ hex: frame, newline, echo });
   }
 
   /** 收发模式的本地回显开关（终端/发文件/Modbus 另有路径，不受此开关影响） */
@@ -2055,11 +2093,8 @@ class SessionApp {
   }
 
   private async sendMsRow(row: MsRow) {
-    if (row.hex) {
-      await this.api.send({ hex: row.content, newline: "none", echo: this.localEchoOn() });
-    } else {
-      await this.api.send({ text: row.content, newline: this.realNewline(), echo: this.localEchoOn() });
-    }
+    if (!row.content && this.sendChecksumDd.value !== "none") return;
+    await this.sendFrame(row.content, row.hex, row.hex ? "none" : this.realNewline());
   }
 
   // ════════ 快照：随标签持久化 / 复制标签页共用 ════════
@@ -2100,6 +2135,8 @@ class SessionApp {
     r["quickfilter"] = (this.q("#quick-filter") as HTMLInputElement).value;
     r["sendmode"] = this.sendModeDd.value;
     r["newline"] = this.newlineDd.value;
+    r["send.checksum"] = this.sendChecksumDd.value;
+    r["send.endian"] = this.sendEndianDd.value;
     r["timerms"] = (this.q("#timer-ms") as HTMLInputElement).value;
     r["direct"] = this.q<HTMLInputElement>("#direct-input").checked ? "1" : "";
     Object.assign(r, this.plotControls.snapshot());
@@ -2182,6 +2219,9 @@ class SessionApp {
     }
     if (g("sendmode")) this.sendModeDd.setValue(g("sendmode"));
     if (g("newline")) this.newlineDd.setValue(g("newline"));
+    if (SEND_CHECKSUMS.some((c) => c.value === g("send.checksum"))) this.sendChecksumDd.setValue(g("send.checksum"));
+    if (g("send.endian") === "little") this.sendEndianDd.setValue("little");
+    this.syncSendEndian();
     if (g("timerms")) (this.q("#timer-ms") as HTMLInputElement).value = g("timerms");
     if (g("direct")) this.q<HTMLInputElement>("#direct-input").checked = true; // 直通仅恢复勾选态；keydown 常驻，点击即生效
     this.plotControls.restore(r);
