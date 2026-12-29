@@ -7,6 +7,7 @@
 //! 环形缓冲用 ringbuffer；自研只保留 MAXCOM 特有业务规则（分包策略/染色规则链/统计口径）。
 
 pub mod ansistrip;
+pub mod automation;
 pub mod bus;
 pub mod colorize;
 pub mod encoding;

@@ -143,6 +143,7 @@ impl Reader {
                 {
                     let _write = self.write.lock().unwrap();
                     *self.status.tcp_peer.lock().unwrap() = self.peer.map(Arc::new);
+                    self.status.writer_epoch.fetch_add(1, Ordering::Release);
                     if self.peer.is_none() {
                         self.bus.stream_boundary(now_mono_ms());
                     }
@@ -254,6 +255,7 @@ impl Reader {
                     {
                         let mut w = self.write.lock().unwrap();
                         *w = pair.write;
+                        self.status.writer_epoch.fetch_add(1, Ordering::Release);
                         self.lines.lock().unwrap().apply(&mut **w);
                         if let Some((c, r)) = *self.term_size.lock().unwrap() {
                             let _ = w.resize_pty(c, r);
