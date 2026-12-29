@@ -1,5 +1,5 @@
 //! 在已有会话上执行用户显式启动的规则与序列。独立观察 RX 环，不消费日志或图表的数据。
-use crate::session::{ConnState, IoDir, SendPayload, SessionManager};
+use crate::session::{ConnState, IoDir, LinkIdentity, SendPayload, SessionManager};
 use maxcom_core::automation::{Action, Kind, Plan, Rules, Sequence, StepResult};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -32,7 +32,7 @@ pub enum Outcome {
 }
 
 pub struct Automation {
-    link: ConnState,
+    link: LinkIdentity,
     rules: Rules,
     sequence: Option<Sequence>,
     capture_dir: Option<PathBuf>,
@@ -50,26 +50,29 @@ fn live(state: &ConnState) -> bool {
         && (state.kind.as_deref() != Some("tcp_server") || state.tcp_peer.is_some())
 }
 
-fn check_link(mgr: &SessionManager, old: &ConnState) -> Result<(), String> {
+fn check_link(mgr: &SessionManager, link: &LinkIdentity) -> Result<(), String> {
     let state = mgr.conn_state();
-    if !live(&state)
-        || state.kind != old.kind
-        || state.label != old.label
-        || state.tcp_peer != old.tcp_peer
-        || mgr.is_transferring()
-    {
+    if !live(&state) || !link.current(mgr) || mgr.is_transferring() {
         return Err("连接不可用、目标已变化、正在回放或传输文件，自动化已停止".into());
     }
     Ok(())
 }
 
-fn send(mgr: &SessionManager, hex: bool, value: &str) -> Result<usize, String> {
-    mgr.send(&SendPayload {
-        text: (!hex).then(|| value.to_owned()),
-        hex: hex.then(|| value.to_owned()),
-        newline: String::new(),
-        echo: false,
-    })
+fn send(
+    mgr: &SessionManager,
+    link: &LinkIdentity,
+    hex: bool,
+    value: &str,
+) -> Result<usize, String> {
+    mgr.send_bound(
+        &SendPayload {
+            text: (!hex).then(|| value.to_owned()),
+            hex: hex.then(|| value.to_owned()),
+            newline: String::new(),
+            echo: false,
+        },
+        Some(link),
+    )
 }
 
 fn save_capture(mgr: &SessionManager, dir: &Path, required: u64) -> Result<String, String> {
@@ -108,7 +111,7 @@ impl Automation {
         plan: Plan,
         capture_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let link = mgr.conn_state();
+        let link = mgr.bind_link()?;
         check_link(mgr, &link)?;
         let capture = plan
             .rules
@@ -190,7 +193,10 @@ impl Automation {
                 check_link(mgr, &self.link)?;
                 let detail = match rule.action {
                     Action::Text | Action::Hex => {
-                        format!("{} B", send(mgr, rule.action == Action::Hex, &rule.value)?)
+                        format!(
+                            "{} B",
+                            send(mgr, &self.link, rule.action == Action::Hex, &rule.value)?
+                        )
                     }
                     Action::Increment => {
                         let count = self.variables.entry(rule.value.clone()).or_default();
@@ -225,7 +231,7 @@ impl Automation {
                         }
                         check_link(mgr, &self.link)?;
                         self.pending_tx = Some(mgr.io_since(u64::MAX, 0).1);
-                        send(mgr, step.kind == Kind::Hex, &step.value)?;
+                        send(mgr, &self.link, step.kind == Kind::Hex, &step.value)?;
                         sent = true;
                     }
                 }
@@ -444,5 +450,73 @@ mod tests {
         std::fs::remove_dir(saved.parent().unwrap()).unwrap();
         std::fs::remove_file(old).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+    fn same_address_reconnect(automatic: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mgr = SessionManager::new(Arc::new(Sink));
+        let config = ConnConfig::TcpClient {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+        };
+        mgr.set_auto_reconnect(automatic);
+        mgr.set_reconnect_delay_ms(25);
+        mgr.connect(config.clone()).unwrap();
+        let (first, _) = listener.accept().unwrap();
+        let original = mgr.conn_state();
+        let task = Automation::prepare(
+            &mgr,
+            plan(json!({"rules":[],"repeat":1,"steps":[
+                {"kind":"text","value":"old-request","ms":0,"mode":"text"}
+            ]})),
+            None,
+        )
+        .unwrap();
+        if !automatic {
+            mgr.disconnect();
+        }
+        drop(first);
+        if !automatic {
+            mgr.connect(config).unwrap();
+        }
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        let mut second = loop {
+            if let Ok((stream, _)) = listener.accept() {
+                break stream;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "没有重新连上");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        while !mgr.conn_state().connected {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let current = mgr.conn_state();
+        assert_eq!(
+            (&original.label, &original.kind, &original.tcp_peer),
+            (&current.label, &current.kind, &current.tcp_peer)
+        );
+        // 分别验证任务调度前的只读检查，以及已通过早期检查后、真正写入时的检查。
+        let stale_send = send(&mgr, &task.link, false, "queued");
+        let result = task.run(&mgr, || false, |_| Ok(()));
+        mgr.disconnect();
+        second
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut received = Vec::new();
+        second.read_to_end(&mut received).unwrap();
+        assert!(received.is_empty(), "新连接收到了旧任务数据: {received:?}");
+        assert!(result.is_err());
+        assert!(stale_send.is_err());
+    }
+
+    #[test]
+    fn manual_same_address_reconnect_invalidates_jobs() {
+        same_address_reconnect(false);
+    }
+
+    #[test]
+    fn automatic_same_address_reconnect_invalidates_jobs() {
+        same_address_reconnect(true);
     }
 }

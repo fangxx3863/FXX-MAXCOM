@@ -1,6 +1,6 @@
 //! 原始收发记录与发送。发送失败时撤回记录，本地回显只投给日志。
 use super::clock::{now_mono_ms, shown_wall_ms};
-use super::SessionManager;
+use super::{LinkIdentity, SessionManager};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -149,8 +149,16 @@ impl SessionManager {
 
     /// 发送数据（文本/hex + 可选换行）。TX 计入统计。
     pub fn send(&self, payload: &SendPayload) -> Result<usize, String> {
+        self.send_bound(payload, None)
+    }
+
+    pub(crate) fn send_bound(
+        &self,
+        payload: &SendPayload,
+        expected: Option<&LinkIdentity>,
+    ) -> Result<usize, String> {
         // 编码大块数据前先固定接收方，避免编码或排队期间换了客户端。
-        let (write, stats, bus, linked, client) = self.with_active(|a| {
+        let (write, stats, bus, linked, client, binding) = self.with_active(|a| {
             let linked = a.status.link.load(Ordering::Relaxed);
             let client = (a.kind == "tcp_server")
                 .then(|| (a.status.clone(), a.status.tcp_peer.lock().unwrap().clone()));
@@ -160,12 +168,17 @@ impl SessionManager {
                 a.bus.clone(),
                 linked,
                 client,
+                expected.map(|id| (id, a.status.clone())),
             )
         })?;
         let bytes = payload.encode()?;
         let n = bytes.len();
         // 写锁本身保证多个调用方的数据不会互相穿插
         let mut w = write.lock().unwrap();
+        // 与自动重连和 TCP 客户端切换共用写锁，覆盖队列中等待时发生的换代。
+        if binding.is_some_and(|(id, status)| !id.matches(&status)) {
+            return Err("自动化目标已变化，发送已取消".into());
+        }
         if let Some((status, expected)) = client {
             let peer = expected.ok_or(crate::transport::tcp::WAITING)?;
             if !status.link.load(Ordering::Relaxed)

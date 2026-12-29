@@ -75,6 +75,27 @@ struct SessionStatus {
     notice: Mutex<Option<String>>,
     /// 每位客户端分配独立标识；即便复用同一源端口，也不能接到前一人的排队发送。
     tcp_peer: Mutex<Option<Arc<SocketAddr>>>,
+    /// 同一个 Active 在自动重连或 TCP 服务端换客户端后仍会复用，写端代次随实际接收方变化。
+    writer_epoch: AtomicU64,
+}
+
+/// 自动化运行期间绑定首次确认的写端。手动重连会换掉 status，自动重连会换代。
+pub(crate) struct LinkIdentity {
+    status: Arc<SessionStatus>,
+    writer_epoch: u64,
+}
+
+impl LinkIdentity {
+    fn matches(&self, status: &Arc<SessionStatus>) -> bool {
+        Arc::ptr_eq(&self.status, status)
+            && status.link.load(Ordering::Acquire)
+            && self.writer_epoch == status.writer_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn current(&self, mgr: &SessionManager) -> bool {
+        mgr.with_active(|a| self.matches(&a.status))
+            .unwrap_or(false)
+    }
 }
 
 impl SessionStatus {
@@ -375,6 +396,13 @@ impl SessionManager {
             Some(a) => Ok(f(a)),
             None => Err(NOT_CONNECTED.into()),
         }
+    }
+
+    pub(crate) fn bind_link(&self) -> Result<LinkIdentity, String> {
+        self.with_active(|a| LinkIdentity {
+            status: a.status.clone(),
+            writer_epoch: a.status.writer_epoch.load(Ordering::Acquire),
+        })
     }
 
     /// DTR/RTS：转发给当前传输；重连成功后自动重放
