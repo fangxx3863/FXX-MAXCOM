@@ -58,15 +58,13 @@ impl SessionManager {
         active: &mut Active,
         mut read_half: Box<dyn TransportRead>,
     ) -> Result<Sender<()>, String> {
+        let config = active.source.config().ok_or("回放不支持重连")?;
         let mut reader = Reader {
             status: active.status.clone(),
             stop: active.threads.stop.clone(),
             auto: self.auto_reconnect.clone(),
-            delay_ms: reconnect_base_ms(
-                &active.config,
-                self.reconnect_delay_ms.load(Ordering::Relaxed),
-            ),
-            config: active.config.clone(),
+            delay_ms: reconnect_base_ms(config, self.reconnect_delay_ms.load(Ordering::Relaxed)),
+            config: config.clone(),
             label: active.label.clone(),
             port: active.port.clone(),
             lines: active.lines.clone(),

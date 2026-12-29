@@ -202,9 +202,23 @@ impl Threads {
     }
 }
 
+enum Source {
+    Live(Box<crate::transport::ConnConfig>),
+    Replay(crate::replay::Replay),
+}
+
+impl Source {
+    fn config(&self) -> Option<&crate::transport::ConnConfig> {
+        match self {
+            Self::Live(config) => Some(config),
+            Self::Replay(_) => None,
+        }
+    }
+}
+
 /// 一个活动会话的全部资源
 struct Active {
-    config: crate::transport::ConnConfig,
+    source: Source,
     threads: Threads,
     /// 共享写句柄：自动重连成功后由读线程换新
     write: SharedWrite,

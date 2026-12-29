@@ -209,7 +209,8 @@ impl ConnState {
     /// （连接可能是 MCP/AI 侧发起的，下拉里未必是它）。断开态不标，
     /// 让用户自己的选择保留在界面上，便于原样重连。
     pub(super) fn with_kind(mut self, kind: &'static str) -> Self {
-        self.kind = Some(kind.to_string());
+        // 离线源不是用户可选择的物理传输，回放期间保留原来的下拉选择。
+        self.kind = (kind != "replay").then(|| kind.to_string());
         self
     }
 

@@ -5,6 +5,7 @@ import { defaultPort } from "../connform";
 import { closeDropdown } from "../dropdown";
 import { openContextMenu } from "../contextmenu";
 import { iconEl } from "../icons";
+import { wireProject } from "./project";
 import { SessionApp } from "./session-controller";
 import { createExplode } from "./explode";
 import { createSettingsStore } from "./settings-store";
@@ -64,6 +65,7 @@ interface TabStore {
   tabs: TabStoreEntry[];
   active: string;
 }
+const closeProject = new WeakMap<SessionApp, () => void>();
 const MAX_TABS = 12;
 
 function newSessionId(): string {
@@ -74,6 +76,12 @@ function createSession(name: string | null, snap?: Record<string, string>, id?: 
   const s = new SessionApp(host, id ?? newSessionId(), ++tabCounter, name, snap);
   sessions.set(s.id, s);
   s.settingsPanel.wireSettings();
+  closeProject.set(s, wireProject(s, ({ name, snapshot }) => {
+    if (tabsFull()) return;
+    const imported = createSession(name || null, snapshot);
+    activate(imported.id);
+    saveTabs();
+  }));
   return s;
 }
 
@@ -462,6 +470,7 @@ function closeTabById(id: string): void {
   const pos = ids.indexOf(id);
   const next = ids[pos + 1] ?? ids[pos - 1] ?? "";
   if (renamingId === id) renamingId = null;
+  closeProject.get(s)?.();
   s.destroy();
   sessions.delete(id);
   closeSession(id); // 后端回收：断开连接、停线程

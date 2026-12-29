@@ -48,32 +48,30 @@ impl SessionManager {
     ) -> Result<(), String> {
         self.refuse_during_modem()?;
         const NEEDS_LINK: &str = "未连接，无法执行 modem 传输";
-        const NO_SERVER: &str = "TCP 服务端不支持 MODEM 传输";
-        if self
-            .with_active(|a| a.kind == "tcp_server")
-            .map_err(|_| NEEDS_LINK)?
-        {
-            return Err(NO_SERVER.into());
-        }
+        let check_source = |a: &super::Active| match a.kind {
+            "tcp_server" => Err("TCP 服务端不支持 MODEM 传输".to_string()),
+            "replay" => Err("离线回放不支持 MODEM 传输".to_string()),
+            _ => Ok(()),
+        };
+        self.with_active(check_source).map_err(|_| NEEDS_LINK)??;
         // 整个读进内存：传输要好几分钟，其间重新编译会改写这个文件。
         // 也借此先确认文件可读 —— 路径有误时不该白白断开现有连接
         let data = std::fs::read(&path).map_err(|e| format!("打开文件失败: {e}"))?;
 
         let (session, _busy) = {
             let mut guard = self.active.lock().unwrap();
-            if guard.as_ref().is_some_and(|a| a.kind == "tcp_server") {
-                return Err(NO_SERVER.into());
-            }
+            check_source(guard.as_ref().ok_or(NEEDS_LINK)?)?;
             let a = guard.take().ok_or(NEEDS_LINK)?;
             self.modem_cancel.store(false, Ordering::SeqCst);
             self.modem_no_restore.store(false, Ordering::SeqCst);
             (a, ModemBusy::set(&self.modem_busy))
         };
         // 会话期间端口可能换过名字，用它现在的
+        let live = session.source.config().ok_or(NEEDS_LINK)?;
         let mut port = std::mem::replace(&mut *session.port.lock().unwrap(), PortMemory::nothing());
-        let (mut config, gone) = match port.locate(&session.config) {
+        let (mut config, gone) = match port.locate(live) {
             Ok(at) => (at, None),
-            Err(e) => (session.config.clone(), Some(e.to_string())),
+            Err(e) => (live.clone(), Some(e.to_string())),
         };
         // 窗口可能在连接之后变过；临时链路与恢复的会话都用现在的尺寸
         if let Some(size) = *self.term_size.lock().unwrap() {

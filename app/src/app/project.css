@@ -1,0 +1,16 @@
+.project-actions, .replay-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.replay-bar {
+  flex: none;
+  background: var(--bg2);
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.replay-bar.hidden { display: none; }
+.replay-bar input[type=range] { flex: 1 1 120px; min-width: 0; accent-color: var(--accent); }
+.replay-bar output { font-variant-numeric: tabular-nums; }

@@ -63,6 +63,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::project_open,
+            commands::project_export,
+            commands::replay_open,
+            commands::replay_control,
+            commands::replay_stop,
             commands::list_ports,
             commands::set_active_session,
             #[cfg(feature = "desktop")]
