@@ -1075,6 +1075,7 @@ mod tests {
                 port: 22,
                 username: "u".into(),
                 password: String::new(),
+                options: Default::default(),
                 cols: None,
                 rows: None,
             },

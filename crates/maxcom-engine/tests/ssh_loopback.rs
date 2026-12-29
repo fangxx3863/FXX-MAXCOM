@@ -4,10 +4,14 @@
 
 use maxcom_engine::session::{ConnState, LogEntryDto, SendPayload};
 use maxcom_engine::session::{SessionEvents, SessionManager};
+use maxcom_engine::transport::ssh::{SshForward, SshKey, SshOptions};
 use maxcom_engine::transport::ConnConfig;
 use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::keys::ssh_key::{Cipher, Kdf, LineEnding, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
 use russh::{Channel, ChannelId, Pty};
+use std::io::{Read, Seek, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,9 +36,13 @@ struct Ctl {
     mute: AtomicBool,
     /// 置位后认证一直不回
     hold_auth: AtomicBool,
+    /// 让服务端在下一次收到数据时主动断开一次
+    disconnect_once: AtomicBool,
     auths: AtomicUsize,
     /// 依次记录 pty 申请与窗口变更的 (列, 行)
     sizes: Mutex<Vec<(u32, u32)>>,
+    /// direct-tcpip 的目标仅做记录，由已有的 data 回调原样回显，不连接外部端口。
+    destinations: Mutex<Vec<(String, u32)>>,
 }
 
 struct Handler(Arc<Ctl>);
@@ -48,6 +56,35 @@ impl server::Handler for Handler {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         Ok(Auth::Accept)
+    }
+
+    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
+        let expected = PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]));
+        Ok(if user == "u" && key == expected.public_key() {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.0
+            .destinations
+            .lock()
+            .unwrap()
+            .push((host.into(), port));
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_open_session(
@@ -95,6 +132,9 @@ impl server::Handler for Handler {
         data: &[u8],
         s: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.0.disconnect_once.swap(false, Ordering::SeqCst) {
+            return s.disconnect(russh::Disconnect::ByApplication, "test", "en");
+        }
         while self.0.mute.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -130,11 +170,16 @@ fn serve() -> (u16, Arc<Ctl>) {
 }
 
 fn cfg(port: u16) -> ConnConfig {
+    configured(port, "p", SshOptions::default())
+}
+
+fn configured(port: u16, password: &str, options: SshOptions) -> ConnConfig {
     ConnConfig::Ssh {
         host: "127.0.0.1".into(),
         port,
         username: "u".into(),
-        password: "p".into(),
+        password: password.into(),
+        options,
         cols: Some(80),
         rows: Some(24),
     }
@@ -176,6 +221,160 @@ fn bounded<T: Send + 'static>(
     std::thread::spawn(move || tx.send(f()));
     rx.recv_timeout(limit)
         .unwrap_or_else(|_| panic!("{what} 未在 {limit:?} 内返回"))
+}
+
+/// 密钥只用测试种子临时生成，断言失败时也删除，不依赖用户的 ~/.ssh。
+#[test]
+fn explicit_identity_accepts_plain_and_encrypted_keys() {
+    struct TempKey(std::path::PathBuf);
+    impl Drop for TempKey {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let (port, ctl) = serve();
+    let path = std::env::temp_dir().join(format!("maxcom-key-{}-{port}", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    let key_file = TempKey(path);
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]));
+    let login = |passphrase: &str| {
+        let identity = SshKey {
+            path: key_file.0.to_string_lossy().into_owned(),
+            passphrase: passphrase.into(),
+        };
+        configured(port, "", SshOptions::new(Some(identity), vec![]))
+    };
+    key.write_openssh(&mut file, LineEnding::LF).unwrap();
+    let (_, mgr) = session();
+    mgr.connect(login("")).unwrap();
+    mgr.disconnect();
+
+    let kdf = Kdf::Bcrypt {
+        salt: vec![3; 16],
+        rounds: 16,
+    };
+    file.rewind().unwrap();
+    file.set_len(0).unwrap();
+    key.encrypt_with(Cipher::Aes256Ctr, kdf, 123, "test passphrase")
+        .unwrap()
+        .write_openssh(&mut file, LineEnding::LF)
+        .unwrap();
+    drop(file);
+    let error = mgr.connect(login("incorrect phrase")).unwrap_err();
+    assert!(!error.contains("incorrect phrase"));
+    mgr.connect(login("test passphrase")).unwrap();
+    assert_eq!(ctl.auths.load(Ordering::SeqCst), 0, "不应退回密码认证");
+    mgr.disconnect();
+}
+
+fn forward() -> SshForward {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    SshForward {
+        local_port: listener.local_addr().unwrap().port(),
+        remote_port: 8080,
+    }
+}
+
+fn echo(port: u16) -> TcpStream {
+    let mut stream =
+        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), 2 * SEC).unwrap();
+    stream.set_read_timeout(Some(2 * SEC)).unwrap();
+    stream.write_all(b"abc\0xyz").unwrap();
+    let mut data = [0; 7];
+    stream.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"abc\0xyz");
+    stream
+}
+
+fn assert_stopped(mut stream: TcpStream, port: u16) {
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("已有转发未停止：{other:?}"),
+    }
+    let addr = (Ipv4Addr::LOCALHOST, port).into();
+    assert!(wait_until(
+        || TcpStream::connect_timeout(&addr, SEC / 4).is_err(),
+        2 * SEC
+    ));
+}
+
+#[test]
+fn live_forwards_are_atomic_and_stop_existing_streams() {
+    let (port, ctl) = serve();
+    let (_, mgr) = session();
+    mgr.connect(cfg(port)).unwrap();
+    let rule = forward();
+    mgr.set_ssh_forwards(vec![rule]).unwrap();
+    let stream = echo(rule.local_port);
+    assert_eq!(
+        *ctl.destinations.lock().unwrap(),
+        [("127.0.0.1".into(), 8080)]
+    );
+
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let conflict = SshForward {
+        local_port: busy.local_addr().unwrap().port(),
+        remote_port: 9090,
+    };
+    let extra = forward();
+    assert!(mgr.set_ssh_forwards(vec![extra, conflict]).is_err());
+    TcpListener::bind((Ipv4Addr::LOCALHOST, extra.local_port)).expect("新监听没有回滚");
+    drop(echo(rule.local_port)); // 原监听仍可接受连接
+    mgr.set_ssh_forwards(vec![]).unwrap();
+    assert_stopped(stream, rule.local_port);
+    assert!(mgr.is_connected());
+    mgr.disconnect();
+}
+
+#[test]
+fn reconnect_restores_only_the_latest_forwards() {
+    let (port, ctl) = serve();
+    let (_, mgr) = session();
+    mgr.set_reconnect_delay_ms(50);
+    let old = forward();
+    mgr.connect(configured(port, "p", SshOptions::new(None, vec![old])))
+        .unwrap();
+    let new = forward();
+    mgr.set_ssh_forwards(vec![new]).unwrap();
+    // 占住已删除的端口。若重连仍试图恢复旧配置，就不能成功。
+    let _occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, old.local_port)).unwrap();
+    ctl.disconnect_once.store(true, Ordering::SeqCst);
+    mgr.send(&text(1)).unwrap();
+    assert!(wait_until(
+        || ctl.auths.load(Ordering::SeqCst) >= 2 && mgr.conn_state().connected,
+        5 * SEC
+    ));
+    drop(echo(new.local_port));
+    mgr.disconnect();
+}
+
+#[test]
+fn cancelled_login_releases_port_and_disconnect_stops_forward() {
+    let (port, ctl) = serve();
+    let (_, mgr) = session();
+    let rule = forward();
+    let config = configured(port, "p", SshOptions::new(None, vec![rule]));
+    ctl.hold_auth.store(true, Ordering::SeqCst);
+    mgr.begin_connect(config.clone()).unwrap();
+    assert!(wait_until(
+        || ctl.auths.load(Ordering::SeqCst) == 1,
+        5 * SEC
+    ));
+    assert!(mgr.cancel_connect());
+    ctl.hold_auth.store(false, Ordering::SeqCst);
+    assert!(wait_until(
+        || TcpListener::bind((Ipv4Addr::LOCALHOST, rule.local_port)).is_ok(),
+        2 * SEC
+    ));
+    mgr.connect(config).unwrap();
+    let stream = echo(rule.local_port);
+    mgr.disconnect();
+    assert_stopped(stream, rule.local_port);
 }
 
 /// 对端边收边回、总量超过窗口：写端等窗口时读端必须照常收，否则双方互等。

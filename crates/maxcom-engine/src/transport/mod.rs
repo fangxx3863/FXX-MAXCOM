@@ -69,6 +69,9 @@ pub enum ConnConfig {
         username: String,
         #[serde(default)]
         password: String,
+        // 仅由桌面端的连接命令提供，配置文件和 MCP 均不能指定本地私钥或监听端口。
+        #[serde(skip)]
+        options: ssh::SshOptions,
         #[serde(default)]
         cols: Option<u16>,
         #[serde(default)]
@@ -308,6 +311,11 @@ pub trait TransportWrite: Send {
         Ok(())
     }
 
+    /// 替换当前 SSH 会话的端口映射。
+    fn set_ssh_forwards(&mut self, _forwards: Vec<ssh::SshForward>) -> io::Result<()> {
+        Err(io::Error::other("SSH 端口映射仅适用于已连接的 SSH 会话"))
+    }
+
     /// 终端 PTY 窗口尺寸调整（SSH WindowChange / Telnet NAWS；其余传输 no-op）
     fn resize_pty(&mut self, _cols: u16, _rows: u16) -> io::Result<()> {
         Ok(())
@@ -353,9 +361,18 @@ pub fn open(config: &ConnConfig, cancel: &AtomicBool) -> io::Result<ConnPair> {
             port,
             username,
             password,
+            options,
             cols,
             rows,
-        } => ssh::open(host, *port, username, password, *cols, *rows, cancel),
+        } => ssh::open_with_options(
+            host,
+            *port,
+            username,
+            password,
+            (*cols, *rows),
+            options,
+            cancel,
+        ),
         ConnConfig::Telnet {
             host,
             port,
@@ -556,6 +573,12 @@ impl ConnConfig {
             | ConnConfig::UdpClient { host, port }
             | ConnConfig::Ssh { host, port, .. }
             | ConnConfig::Telnet { host, port, .. } => {
+                if let ConnConfig::Ssh {
+                    password, options, ..
+                } = self
+                {
+                    options.validate(password).map_err(|e| e.to_string())?;
+                }
                 if host.trim().is_empty() {
                     return Err("主机为空".into());
                 }
@@ -618,6 +641,7 @@ mod tests {
                 port: 22,
                 username: "u".into(),
                 password: String::new(),
+                options: Default::default(),
                 cols: None,
                 rows: None,
             },

@@ -12,6 +12,7 @@ use maxcom_engine::logcapture::LogFmt;
 use maxcom_engine::outbox::Kind;
 use maxcom_engine::registry::{Closing, SessionRegistry};
 use maxcom_engine::session::{ConnState, LogOptions, PlotSnapshotDto, SendPayload, SessionManager};
+use maxcom_engine::transport::ssh::{SshForward, SshKey, SshOptions};
 #[cfg(feature = "desktop")]
 use maxcom_engine::transport::{ChipFamilyInfo, FlashConfig, ProbeInfo};
 use maxcom_engine::transport::{ConnConfig, PortInfo};
@@ -262,9 +263,16 @@ pub fn cancel_modem_transfer(session: String, state: State<'_, AppState>) -> Res
 #[tauri::command]
 pub async fn connect(
     session: String,
-    config: ConnConfig,
+    mut config: ConnConfig,
+    ssh_key: Option<SshKey>,
+    ssh_forwards: Option<Vec<SshForward>>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if let ConnConfig::Ssh { options, .. } = &mut config {
+        *options = SshOptions::new(ssh_key, ssh_forwards.unwrap_or_default());
+    } else if ssh_key.is_some() || ssh_forwards.is_some() {
+        return Err("私钥和端口映射仅适用于 SSH 连接".into());
+    }
     let mgr = state.tab(&session).ok_or(CLOSED)?;
     tauri::async_runtime::spawn_blocking(move || mgr.begin_connect(config))
         .await
@@ -330,6 +338,18 @@ pub async fn send(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
     on_write_path(state.get_mgr(&session), move |mgr| mgr.send(&payload)).await
+}
+
+#[tauri::command]
+pub async fn set_ssh_forwards(
+    session: String,
+    forwards: Vec<SshForward>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    on_write_path(state.get_mgr(&session), move |mgr| {
+        mgr.set_ssh_forwards(forwards)
+    })
+    .await
 }
 
 #[tauri::command]

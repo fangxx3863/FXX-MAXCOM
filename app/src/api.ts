@@ -9,7 +9,7 @@ import type { ResolvedLogFmt } from "./capture";
 import type {
   ChipFamilyInfo, ConnConfig, ConnState, DataFormat, EntriesBatch, FlashConfig, FlashProgressDto,
   HidDeviceInfo, McpStatus, ModemProtocol, PlotCsvQuery, PlotSnapshotDto, PlotViewDto, PlotViewQuery, PortInfo, ProbeInfo, SendPayload,
-  StatsSnapshot, UsbDeviceInfo,
+  StatsSnapshot, UsbDeviceInfo, SshForward, SshOptions,
 } from "./types";
 import { getMock, mockOnRaw, mockOnEntries, mockOnState, DEMO_USB_DEVICES, DEMO_HID_DEVICES } from "./mock";
 import { t } from "./i18n";
@@ -47,7 +47,8 @@ export interface SessionOptionsDto {
 export interface SessionApi {
   listPorts(): Promise<PortInfo[]>;
   /** 开始连接（**立即返回**；过程与结果经 state 事件上报 connecting→connected|failed） */
-  connect(config: ConnConfig): Promise<void>;
+  connect(config: ConnConfig, ssh?: SshOptions): Promise<void>;
+  setSshForwards(forwards: SshForward[]): Promise<void>;
   /** 断开连接；若正在连接/自动重连中，同时中止该过程（前端「取消」按钮走这条） */
   disconnect(): Promise<void>;
   /** 取消进行中的连接尝试（立即返回，不等握手超时） */
@@ -101,10 +102,11 @@ function realApi(session: string): SessionApi {
   writeQueues.set(session, writes);
   return {
     listPorts: () => invoke<PortInfo[]>("list_ports"),
-    connect: (config) => {
+    connect: (config, ssh) => {
       writes.reset();
-      return invoke<void>("connect", { session, config });
+      return invoke<void>("connect", { session, config, ...(config.type === "ssh" ? ssh : undefined) });
     },
+    setSshForwards: (forwards) => invoke<void>("set_ssh_forwards", { session, forwards }),
     disconnect: () => {
       writes.reset();
       return invoke<void>("disconnect", { session });

@@ -1796,6 +1796,16 @@ impl SessionManager {
         Ok(n)
     }
 
+    /// 端口映射只改动当前连接，调用失败时原映射保持不变。
+    pub fn set_ssh_forwards(
+        &self,
+        forwards: Vec<super::transport::ssh::SshForward>,
+    ) -> Result<(), String> {
+        let write = self.with_active(|a| a.write.clone())?;
+        let result = write.lock().unwrap().set_ssh_forwards(forwards);
+        result.map_err(|e| e.to_string())
+    }
+
     /// 调整终端/PTY 窗口尺寸（SSH WindowChange / Telnet NAWS）。
     /// 未连接时只记下，供下一次建连使用。
     pub fn resize_pty(&self, cols: u16, rows: u16) -> Result<(), String> {

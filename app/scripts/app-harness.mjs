@@ -28,7 +28,7 @@ function fakeTauri() {
   });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const S = (s) => (E.sess[s] ??= { active: null, attempt: 0, gen: 0 });
-  const st = (phase, a) => ({ connected: phase === "connected", label: a?.port ?? a?.type ?? "", error: null, phase, attempt: 0, ...(phase === "connected" ? { kind: a.type } : {}) });
+  const st = (phase, a) => ({ connected: phase === "connected", label: String(a?.port ?? a?.type ?? ""), error: null, phase, attempt: 0, ...(phase === "connected" ? { kind: a.type } : {}) });
   const state = (session, s) => E.emit("conn://state", { session, state: s });
   const cmds = {
     list_ports: () => E.ports.map((device) => ({ device, description: "" })),
