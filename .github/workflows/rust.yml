@@ -305,6 +305,77 @@ jobs:
           path: dist-artifacts/*
           if-no-files-found: error
 
+  # 仅上游 main 的成功推送滚动更新同一个 beta，不参与 v* 标签发版。
+  beta:
+    needs: [core-engine, tauri-shell, frontend, windows-build]
+    if: >-
+      success() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'fangxx3863/FXX-MAXCOM'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: MAXCOM-windows-x64
+          path: portable
+      - name: 生成便携版校验文件与更新记录
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 仅接受本次运行的单个便携版，不能误用安装包。
+          files=(portable/MAXCOM_*_windows-x64.exe)
+          [[ ${#files[@]} == 1 && -s "${files[0]}" ]] || { echo "::error::便携版数量或大小异常"; exit 1; }
+          mv "${files[0]}" MAXCOM-beta.exe
+          sha256sum MAXCOM-beta.exe > MAXCOM-beta.exe.sha256
+          base="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' "$GITHUB_SHA" 2>/dev/null ||
+                  git describe --tags --abbrev=0 --match 'v[0-9]*' "$GITHUB_SHA" 2>/dev/null || true)"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            printf 'Windows x64 便携预览版 · [main %s](%s/commit/%s) · [构建记录](%s/actions/runs/%s)\n\n' \
+              "${GITHUB_SHA:0:8}" "$url" "$GITHUB_SHA" "$url" "$GITHUB_RUN_ID"
+            echo '通过自动测试后滚动更新，未经过正式版人工验收。下载 MAXCOM-beta.exe 即可运行。'
+            echo
+            range="$GITHUB_SHA"
+            if [[ -n "$base" ]]; then
+              printf '### 自 %s 以来的变更（[完整对比](%s/compare/%s...%s)）\n\n' "$base" "$url" "$base" "$GITHUB_SHA"
+              range="$base..$GITHUB_SHA"
+            else
+              echo '### 最近变更'
+              echo
+            fi
+            git log -20 --no-merges --format='- %s (%h)' "$range"
+          } > beta-notes.md
+      - name: 发布或更新 beta 预发布
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 重新运行旧构建时，不能让 beta 回退。
+          current="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::notice::main 已更新，跳过过期的预发布"
+            exit 0
+          fi
+          title="MAXCOM beta $(git describe --tags --long --always --match 'v[0-9]*' --abbrev=8 "$GITHUB_SHA")"
+          args=(--title "$title" --notes-file beta-notes.md --prerelease --latest=false)
+          assets=(MAXCOM-beta.exe MAXCOM-beta.exe.sha256)
+          if git show-ref --verify --quiet refs/tags/beta; then
+            # 仅更新已有的可变预发布，保留其他标签、正式版和草稿。
+            editable="$(gh release view beta --json isPrerelease,isDraft,isImmutable --jq '.isPrerelease and (.isDraft | not) and (.isImmutable | not)')"
+            [[ "$editable" == true ]] || { echo "::error::beta 不是可更新的预发布"; exit 1; }
+            old="$(git rev-parse refs/tags/beta)"
+            git push --force-with-lease="refs/tags/beta:$old" origin "$GITHUB_SHA:refs/tags/beta"
+            gh release upload beta "${assets[@]}" --clobber
+            gh release edit beta "${args[@]}"
+          else
+            gh release create beta "${assets[@]}" --target "$GITHUB_SHA" "${args[@]}"
+          fi
+
   release:
     needs: [version-check, windows-build, linux-build, android-build, macos-build]
     if: >-
