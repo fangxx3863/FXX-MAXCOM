@@ -59,6 +59,11 @@ pub enum ConnConfig {
         host: String,
         port: u16,
     },
+    TcpServer {
+        #[serde(default = "default_listen_host")]
+        host: String,
+        port: u16,
+    },
     UdpClient {
         host: String,
         port: u16,
@@ -149,6 +154,9 @@ fn default_strip_report_id() -> bool {
     true
 }
 
+fn default_listen_host() -> String {
+    "127.0.0.1".into()
+}
 fn default_baud() -> u32 {
     115200
 }
@@ -280,6 +288,11 @@ pub use modem::ModemProgress;
 pub trait TransportRead: Send {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
 
+    /// TCP 服务端当前的唯一客户端；等待时及其他传输均为空。
+    fn tcp_peer(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
+
     /// 链路仍在，但有件事该让用户知道（如「目标停在断点上」「正在烧录，RTT 已暂停」）。
     /// 会话在每次读之后查询，变化时随状态广播；`None` = 一切正常。
     fn notice(&self) -> Option<&str> {
@@ -355,6 +368,7 @@ pub struct ConnPair {
 pub fn open(config: &ConnConfig, cancel: &AtomicBool) -> io::Result<ConnPair> {
     match config {
         ConnConfig::TcpClient { host, port } => tcp::open(host, *port, cancel),
+        ConnConfig::TcpServer { host, port } => tcp::listen(host, *port, cancel),
         ConnConfig::UdpClient { host, port } => udp::open(host, *port, cancel),
         ConnConfig::Ssh {
             host,
@@ -504,6 +518,7 @@ impl ConnConfig {
         match self {
             ConnConfig::Serial { .. } => "serial",
             ConnConfig::TcpClient { .. } => "tcp_client",
+            ConnConfig::TcpServer { .. } => "tcp_server",
             ConnConfig::UdpClient { .. } => "udp_client",
             ConnConfig::Ssh { .. } => "ssh",
             ConnConfig::Telnet { .. } => "telnet",
@@ -528,7 +543,10 @@ impl ConnConfig {
     pub fn has_flow_control(&self) -> bool {
         matches!(
             self,
-            ConnConfig::TcpClient { .. } | ConnConfig::Ssh { .. } | ConnConfig::Telnet { .. }
+            ConnConfig::TcpClient { .. }
+                | ConnConfig::TcpServer { .. }
+                | ConnConfig::Ssh { .. }
+                | ConnConfig::Telnet { .. }
         )
     }
 
@@ -569,6 +587,7 @@ impl ConnConfig {
                 }
                 Ok(())
             }
+            ConnConfig::TcpServer { host, port } => tcp::local_addr(host, *port).map(|_| ()),
             ConnConfig::TcpClient { host, port }
             | ConnConfig::UdpClient { host, port }
             | ConnConfig::Ssh { host, port, .. }
@@ -631,6 +650,10 @@ mod tests {
             ConnConfig::TcpClient {
                 host: "127.0.0.1".into(),
                 port: 5000,
+            },
+            ConnConfig::TcpServer {
+                host: "127.0.0.1".into(),
+                port: 5002,
             },
             ConnConfig::UdpClient {
                 host: "127.0.0.1".into(),
@@ -718,7 +741,7 @@ mod tests {
         );
         assert_eq!(
             kinds.len(),
-            8,
+            9,
             "传输变体数变了：请在 sample_configs 与 kind() 各补一行，并同步前端下拉项"
         );
     }

@@ -140,6 +140,7 @@ class MockBackend implements MockApi {
   private label = "";
   /** 实际链路类型（真实后端由引擎回填；演示模式按连接时的 config.type 记录） */
   private kind: ConnKind = "serial";
+  private tcpPeer?: string;
   private timers: number[] = [];
   private ts = 0;
   private startWall = Date.now(); // 固定墙钟锚点：wall = startWall + ts_ms（随时间前进）
@@ -180,8 +181,8 @@ class MockBackend implements MockApi {
             : config.type === "hid"
               ? `HID ${hex(config.vid)}:${hex(config.pid)}`
               : t("conn.label.net", {
-                  proto: { tcp_client: "TCP", udp_client: "UDP", ssh: "SSH", telnet: "Telnet" }[config.type],
-                  host: config.host,
+                  proto: { tcp_client: "TCP", tcp_server: "[demo] TCP Server", udp_client: "UDP", ssh: "SSH", telnet: "Telnet" }[config.type],
+                  host: config.type === "tcp_server" && config.host.includes(":") && !config.host.startsWith("[") ? `[${config.host}]` : config.host,
                   port: config.port,
                 });
     await new Promise((r) => setTimeout(r, MockBackend.CONNECT_MS));
@@ -191,14 +192,23 @@ class MockBackend implements MockApi {
     this.label = label;
     this.kind = config.type;
     this.emitState();
-    const tick = window.setInterval(() => this.pump(), 160);
-    this.timers.push(tick);
+    // 浏览器不创建监听套接字。先展示等待，再模拟单个客户端接入，随后才产生接收数据。
+    const stream = () => this.timers.push(window.setInterval(() => this.pump(), 160));
+    if (config.type === "tcp_server") {
+      this.timers.push(window.setTimeout(() => {
+        if (!this.connected || gen !== this.connGen) return;
+        this.tcpPeer = config.host.includes(":") ? "[::1]:49152" : "127.0.0.1:49152";
+        this.emitState();
+        stream();
+      }, 1000));
+    } else stream();
   }
 
   async disconnect() {
     this.connecting = false;
     this.connGen++;
     this.connected = false;
+    this.tcpPeer = undefined;
     this.timers.forEach((t) => window.clearInterval(t));
     this.timers = [];
     this.emitState();
@@ -214,15 +224,20 @@ class MockBackend implements MockApi {
   }
 
   async connState(): Promise<ConnState> {
-    if (this.connected) return { connected: true, label: this.label, phase: "connected", kind: this.kind };
+    if (this.connected) return { connected: true, label: this.label, phase: "connected", kind: this.kind, tcp_peer: this.tcpPeer };
     if (this.connecting) return { connected: false, label: "", phase: "connecting" };
     return { connected: false, label: "", phase: "disconnected" };
   }
 
   async resizePty(_cols: number, _rows: number) {}
 
+  private canSend() {
+    return this.connected && (this.kind !== "tcp_server" || !!this.tcpPeer);
+  }
+
   async modemTransfer(_protocol: ModemProtocol, _path: string) {
-    if (!this.connected) throw t("flash.modemNotConnected");
+    if (this.kind === "tcp_server" && this.connected) throw t("tcp.noModem");
+    if (!this.canSend()) throw t("flash.modemNotConnected");
     // 演示模式：模拟一段延时后即视为完成（无真实对端）
     await new Promise((r) => setTimeout(r, 600));
     return;
@@ -233,7 +248,7 @@ class MockBackend implements MockApi {
   }
 
   async send(payload: SendPayload) {
-    if (!this.connected) throw t("mock.notConnected");
+    if (!this.canSend()) throw t("mock.notConnected");
     let bytes: Uint8Array;
     if (payload.hex) {
       const clean = payload.hex.replace(/\s+/g, "");
@@ -444,6 +459,7 @@ class MockBackend implements MockApi {
       phase: this.connected ? "connected" : "disconnected",
       // 链路类型：真实后端由引擎回填（连接可能由 MCP/AI 侧发起），演示模式照做以保持一致
       kind: this.connected ? this.kind : undefined,
+      tcp_peer: this.tcpPeer,
     });
   }
 }

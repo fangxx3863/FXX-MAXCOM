@@ -21,6 +21,7 @@ use maxcom_core::stats::{StatsSnapshot, StatsTracker};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -380,6 +381,9 @@ pub struct ConnState {
     /// 此时下拉还停在用户上次的选择上，显示会与真实链路不符。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// TCP 服务端保持监听时 connected 为 true；没有客户端时省略 tcp_peer。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_peer: Option<String>,
     /// 链路正常，但有件事该让用户知道（目标停在断点、RTT 因烧录暂停等）。
     /// 见 `TransportRead::notice`；情况解除后随下一条状态消失
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,6 +400,7 @@ impl ConnState {
             phase: ConnPhase::Connected,
             attempt: 0,
             kind: None,
+            tcp_peer: None,
             notice: None,
         }
     }
@@ -413,6 +418,7 @@ impl ConnState {
             error,
             attempt: 0,
             kind: None,
+            tcp_peer: None,
             notice: None,
         }
     }
@@ -426,6 +432,7 @@ impl ConnState {
             phase: ConnPhase::Connecting,
             attempt: 0,
             kind: None,
+            tcp_peer: None,
             notice: None,
         }
     }
@@ -439,6 +446,7 @@ impl ConnState {
             phase: ConnPhase::Reconnecting,
             attempt,
             kind: None,
+            tcp_peer: None,
             notice: None,
         }
     }
@@ -452,6 +460,7 @@ impl ConnState {
             phase: ConnPhase::Cancelled,
             attempt: 0,
             kind: None,
+            tcp_peer: None,
             notice: None,
         }
     }
@@ -463,6 +472,11 @@ impl ConnState {
     /// 让用户自己的选择保留在界面上，便于原样重连。
     fn with_kind(mut self, kind: &'static str) -> Self {
         self.kind = Some(kind.to_string());
+        self
+    }
+
+    fn with_tcp_peer(mut self, peer: Option<&SocketAddr>) -> Self {
+        self.tcp_peer = peer.map(ToString::to_string);
         self
     }
 
@@ -559,6 +573,8 @@ struct SessionStatus {
     last_error: Mutex<Option<String>>,
     /// 见 [`ConnState::notice`]
     notice: Mutex<Option<String>>,
+    /// 每位客户端分配独立标识；即便复用同一源端口，也不能接到前一人的排队发送。
+    tcp_peer: Mutex<Option<Arc<SocketAddr>>>,
 }
 
 impl SessionStatus {
@@ -886,7 +902,8 @@ impl SessionManager {
             if st.link.load(Ordering::Relaxed) {
                 return ConnState::up(a.label.clone())
                     .with_kind(a.kind)
-                    .with_notice(st.notice.lock().unwrap().clone());
+                    .with_notice(st.notice.lock().unwrap().clone())
+                    .with_tcp_peer(st.tcp_peer.lock().unwrap().as_deref());
             }
             if st.reconnecting.load(Ordering::Relaxed) {
                 return ConnState::reconnecting(
@@ -1421,6 +1438,7 @@ impl SessionManager {
                     let mut free_at = 0; // 最近一次被日志、绘图按住到何时
                     let mut moved: Option<String> = None; // 重连后端口换了名字
                     let mut notice: Option<String> = None;
+                    let mut peer = None;
                     'session: loop {
                         let up_since = std::time::Instant::now();
                         // ── 读循环 ──
@@ -1429,6 +1447,28 @@ impl SessionManager {
                                 break 'session;
                             }
                             let got = read_half.read(&mut buf);
+                            let current = read_half.tcp_peer();
+                            if current != peer {
+                                if stop_r.load(Ordering::Relaxed) {
+                                    break 'session;
+                                }
+                                peer = current;
+                                // 与发送串行切换。读端已先释放旧客户端，旧写阻塞也能取消。
+                                {
+                                    let _write = write_r.lock().unwrap();
+                                    *status_r.tcp_peer.lock().unwrap() = peer.map(Arc::new);
+                                    if peer.is_none() {
+                                        bus_r.stream_boundary(now_mono_ms());
+                                    }
+                                }
+                                if got.is_ok() {
+                                    ev.state(
+                                        &ConnState::up(label_r.clone())
+                                            .with_kind(kind)
+                                            .with_tcp_peer(peer.as_ref()),
+                                    );
+                                }
+                            }
                             if read_half.take_restarted() {
                                 plot_r.lock().unwrap().on_link_up(false);
                             }
@@ -1672,13 +1712,15 @@ impl SessionManager {
                     let _lease = lease_p;
                     // 读线程结束后总线关闭，取完积压的数据 recv 才报错
                     while let Ok(chunk) = plot_q.recv() {
-                        if chunk.skipped > 0 {
+                        if chunk.is_boundary() {
+                            plot.lock().unwrap().on_link_up(false);
+                        } else if chunk.skipped > 0 {
                             plot.lock().unwrap().skip_gap(chunk.skipped);
                         }
                         // 绘图只消费真实接收的字节。本地回显走 publish_to 本来就到不了这里，
                         // 但仍显式挡一道：曲线被自己发出去的内容污染过，就不该再依赖"投递路径"
                         // 这一个隐式前提。
-                        if chunk.dir == IoDir::Rx {
+                        if chunk.dir == IoDir::Rx && !chunk.bytes.is_empty() {
                             plot.lock().unwrap().feed(&chunk.bytes);
                         }
                         if overdue.check() {
@@ -1760,14 +1802,36 @@ impl SessionManager {
 
     /// 发送数据（文本/hex + 可选换行）。TX 计入统计。
     pub fn send(&self, payload: &SendPayload) -> Result<usize, String> {
+        // 编码大块数据前先固定接收方，避免编码或排队期间换了客户端。
+        let (write, stats, bus, linked, client) = self.with_active(|a| {
+            let linked = a.status.link.load(Ordering::Relaxed);
+            let client = (a.kind == "tcp_server")
+                .then(|| (a.status.clone(), a.status.tcp_peer.lock().unwrap().clone()));
+            (
+                a.write.clone(),
+                a.stats.clone(),
+                a.bus.clone(),
+                linked,
+                client,
+            )
+        })?;
         let bytes = payload.encode()?;
         let n = bytes.len();
-        let (write, stats, bus, linked) = self.with_active(|a| {
-            let linked = a.status.link.load(Ordering::Relaxed);
-            (a.write.clone(), a.stats.clone(), a.bus.clone(), linked)
-        })?;
         // 写锁本身保证多个调用方的数据不会互相穿插
         let mut w = write.lock().unwrap();
+        if let Some((status, expected)) = client {
+            let peer = expected.ok_or(crate::transport::tcp::WAITING)?;
+            if !status.link.load(Ordering::Relaxed)
+                || !status
+                    .tcp_peer
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &peer))
+            {
+                return Err("TCP 客户端已切换，发送已取消".into());
+            }
+        }
         // 先记录、后发送：等写完再记，设备边收边答时，回答会排到命令前面。
         // 链路已断时必然失败，就不记了
         let sent = linked.then(|| {
@@ -1833,13 +1897,22 @@ impl SessionManager {
     ) -> Result<(), String> {
         self.refuse_during_modem()?;
         const NEEDS_LINK: &str = "未连接，无法执行 modem 传输";
-        self.with_active(|_| ()).map_err(|_| NEEDS_LINK)?;
+        const NO_SERVER: &str = "TCP 服务端不支持 MODEM 传输";
+        if self
+            .with_active(|a| a.kind == "tcp_server")
+            .map_err(|_| NEEDS_LINK)?
+        {
+            return Err(NO_SERVER.into());
+        }
         // 整个读进内存：传输要好几分钟，其间重新编译会改写这个文件。
         // 也借此先确认文件可读 —— 路径有误时不该白白断开现有连接
         let data = std::fs::read(&path).map_err(|e| format!("打开文件失败: {e}"))?;
 
         let (session, _busy) = {
             let mut guard = self.active.lock().unwrap();
+            if guard.as_ref().is_some_and(|a| a.kind == "tcp_server") {
+                return Err(NO_SERVER.into());
+            }
             let a = guard.take().ok_or(NEEDS_LINK)?;
             self.modem_cancel.store(false, Ordering::SeqCst);
             self.modem_no_restore.store(false, Ordering::SeqCst);
@@ -2053,7 +2126,9 @@ fn reconnect_base_ms(config: &super::transport::ConnConfig, configured: u64) -> 
     }
     match config {
         ConnConfig::Serial { .. } | ConnConfig::Winusb { .. } | ConnConfig::Hid { .. } => 250,
-        ConnConfig::TcpClient { .. } | ConnConfig::UdpClient { .. } => 500,
+        ConnConfig::TcpClient { .. }
+        | ConnConfig::UdpClient { .. }
+        | ConnConfig::TcpServer { .. } => 500,
         ConnConfig::Ssh { .. } | ConnConfig::Telnet { .. } | ConnConfig::Rtt { .. } => 2_000,
     }
 }

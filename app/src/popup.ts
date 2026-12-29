@@ -1,7 +1,7 @@
 // 置顶弹出接收窗口（popup.html 独立入口）：仅渲染某会话的收发/终端接收区，实时镜像。
 // 由主窗口菜单「弹出并顶置接收窗口」创建（win11 任务管理器双击弹出风格）。
 import "./styles.css";
-import { IS_TAURI, makeApi, onEntries, onRaw, onState } from "./api";
+import { IS_TAURI, makeApi, resetWrites, onEntries, onRaw, onState } from "./api";
 import { LogViewPage } from "./pages/logview";
 import { TerminalPage } from "./pages/terminal";
 import { t } from "./i18n";
@@ -63,6 +63,16 @@ if (!session) {
   if (type === "terminal") {
     // 终端：完整 xterm 面板（可读可发），实时镜像该会话原始流
     const term = new TerminalPage(root, api);
+    let peer: string | undefined;
+    onState((e) => {
+      if (e.session !== session) return;
+      const next = e.state.tcp_peer;
+      if (next !== peer) {
+        resetWrites(session);
+        term.clear();
+        peer = next;
+      }
+    });
     term.syncPtySize();
     term.setTheme(terminalTheme());
     onThemeApplied = () => term.setTheme(terminalTheme());
@@ -94,7 +104,7 @@ if (!session) {
       if (e.session === session) page.append(e.batch, e.skipped);
     }, session);
     onState((e) => {
-      if (e.session === session && e.state.connected) page.closeOpenRow();
+      if (e.session === session && e.state.connected && e.state.kind !== "tcp_server") page.closeOpenRow();
     });
   }
 }

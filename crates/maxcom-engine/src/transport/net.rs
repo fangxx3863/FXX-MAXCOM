@@ -147,6 +147,17 @@ async fn first_ok<T, F: Future<Output = io::Result<T>>>(
 /// 逐个尝试地址，返回已设好选项的连接（TCP / Telnet / SSH 共用）
 pub(super) async fn dial(addrs: &[SocketAddr]) -> io::Result<TcpStream> {
     let stream = first_ok(addrs, CONNECT_PER_ADDR, TcpStream::connect).await?;
+    configure(stream)
+}
+
+/// 主动建连和接受连接使用相同的保活、超时与写入节奏。
+pub(super) fn accepted(stream: std::net::TcpStream) -> io::Result<(StreamRead, StreamWrite)> {
+    stream.set_nonblocking(true)?;
+    let stream = block_on(async { TcpStream::from_std(stream) })??;
+    Ok(split(configure(stream)?, STALL_LIMIT))
+}
+
+fn configure(stream: TcpStream) -> io::Result<TcpStream> {
     stream.set_nodelay(true)?;
     // 设备断电 / 拔网线时不会有 FIN，只收不发的会话会永远显示「已连接」。
     // 保活让内核在约半分钟内发现并报错，从而触发自动重连。设置失败不影响使用。

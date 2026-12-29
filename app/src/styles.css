@@ -461,6 +461,7 @@ select option, select optgroup { background: var(--bg3); color: var(--fg); }
 
 /* 指示灯 */
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.listening, .tab .tab-dot.listening, .explode-tile-live.listening { background: var(--accent); }
 .dot.off { background: color-mix(in srgb, var(--fg-dim) 70%, var(--bg2)); }
 .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 .dot.err { background: var(--err); box-shadow: 0 0 6px var(--err); }
@@ -589,6 +590,10 @@ button.dd-face { justify-content: space-between; gap: var(--sp-2); padding: 0 10
 /* 连接后多出的标签只用剩余宽度，不参与换行判断：否则一点「连接」按钮就跳到下一行 */
 .tb-action { gap: 6px var(--sp-2); flex: 1 1 170px; flex-wrap: nowrap; }
 .tb-type .dd { min-width: 108px; }
+#tcp-bind { width: 156px; }
+/* 监听地址和客户端地址占用较多空间，窄窗口下整组另起一行。 */
+#topbar:has(#tcp-bind-field:not(.hidden)) .tb-action { flex-basis: min(440px, 100%); }
+#topbar:has(#tcp-bind-field:not(.hidden)) #conn-label { white-space: normal; overflow-wrap: anywhere; }
 #tcp-port { width: 76px; }
 #ssh-user { width: 116px; }
 #ssh-pass { width: 128px; }

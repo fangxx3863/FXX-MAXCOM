@@ -198,6 +198,8 @@ struct SessionView {
     connected: bool,
     phase: ConnPhase,
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tcp_peer: Option<String>,
     /// 是否是用户当前正在查看的页面（= 省略 `session` 时工具的作用对象）
     active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +214,7 @@ impl SessionView {
             connected: st.connected,
             phase: st.phase,
             label: st.label,
+            tcp_peer: st.tcp_peer,
             active,
             error: st.error,
             attempt: st.attempt,
@@ -406,7 +409,7 @@ impl MaxcomMcp {
             "tool_count": self.tool_router.list_all().len(),
             "sessions": sessions,
             "transports": [
-                "serial", "tcp_client", "udp_client", "ssh", "telnet", "rtt", "winusb", "hid"
+                "serial", "tcp_client", "tcp_server", "udp_client", "ssh", "telnet", "rtt", "winusb", "hid"
             ],
             "suggested_flow": [
                 "list_serial_ports / list_usb_devices / list_hid_devices / list_probes 挑选设备",
@@ -424,7 +427,7 @@ impl MaxcomMcp {
     #[tool(
         name = "get_session_status",
         description = "查询单个会话的连接阶段（disconnected/connecting/reconnecting/connected/\
-                       failed/cancelled）、连接标签与最近一次错误。"
+                       failed/cancelled）、连接标签与最近一次错误。TCP 服务器监听时 connected=true，有客户端时返回 tcp_peer。"
     )]
     pub async fn get_session_status(
         &self,
@@ -550,8 +553,9 @@ impl MaxcomMcp {
 
     #[tool(
         name = "connect",
-        description = "建立连接。config.type 决定传输：serial / tcp_client / udp_client / ssh / \
-                       telnet / rtt / winusb / hid。省略 session 时**作用于用户当前查看的页面**\
+        description = "建立连接。config.type 决定传输：serial / tcp_client / tcp_server / udp_client / ssh / \
+                       telnet / rtt / winusb / hid。tcp_server 在本地 IP 和端口上监听，默认 127.0.0.1，\
+                       同时只接入一台客户端，绑定成功即返回，tcp_peer 为空时等待接入。省略 session 时**作用于用户当前查看的页面**\
                        —— 连接状态、收发数据会实时显示在他的界面上（这是推荐用法）。调用会等待\
                        连接建立完成（最长 timeout_ms）并返回最终状态，失败原因在 error 字段。"
     )]
@@ -591,6 +595,7 @@ impl MaxcomMcp {
             "connected": view.connected,
             "phase": view.phase,
             "label": view.label,
+            "tcp_peer": view.tcp_peer,
             "error": view.error,
             "attempt": view.attempt,
             "timed_out": timed_out,
@@ -1003,6 +1008,14 @@ fn describe(config: &ConnConfig) -> String {
     match config {
         ConnConfig::Serial { port, baud, .. } => format!("串口 {port} @ {baud}"),
         ConnConfig::TcpClient { host, port } => format!("TCP {host}:{port}"),
+        ConnConfig::TcpServer { host, port } => {
+            let host = host.trim_matches(['[', ']']);
+            if host.contains(':') {
+                format!("TCP Server [{host}]:{port}")
+            } else {
+                format!("TCP Server {host}:{port}")
+            }
+        }
         ConnConfig::UdpClient { host, port } => format!("UDP {host}:{port}"),
         ConnConfig::Ssh {
             host,
@@ -1110,7 +1123,12 @@ mod tests {
                 usage_page: None,
                 usage: None,
             },
+            ConnConfig::TcpServer {
+                host: "::1".into(),
+                port: 8888,
+            },
         ];
+        assert_eq!(describe(cases.last().unwrap()), "TCP Server [::1]:8888");
         for c in &cases {
             let s = describe(c);
             assert!(!s.is_empty(), "{c:?} 的摘要为空");
@@ -1256,6 +1274,44 @@ mod tests {
             .unwrap()
             .iter()
             .any(|t| t.as_str() == Some("serial")));
+    }
+
+    #[tokio::test]
+    async fn tcp_server_reports_listener_and_peer_separately() {
+        let mcp = server_with(TestBackend::new());
+        let id = "tcp-listen";
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let state = parse(
+            &mcp.connect(Parameters(ConnectParams {
+                session: Some(id.into()),
+                config: ConnConfig::TcpServer {
+                    host: "127.0.0.1".into(),
+                    port: addr.port(),
+                },
+                timeout_ms: Some(5000),
+            }))
+            .await
+            .unwrap(),
+        );
+        assert_eq!(state["connected"], true);
+        assert!(state["tcp_peer"].is_null());
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        let peer = client.local_addr().unwrap().to_string();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let status = parse(&mcp.get_session_status(Parameters(sess(id))).await.unwrap());
+                if status["tcp_peer"] == peer {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("未上报 TCP 客户端");
+        mcp.disconnect(Parameters(sess(id))).await.unwrap();
     }
 
     #[tokio::test]
