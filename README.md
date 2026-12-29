@@ -22,7 +22,10 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 - **绘图（Plot）** — 实时波形，滚轮 / 拖动缩放平移、冻结、双光标测量、CSV / PNG 导出。两种模式：**逐点**（来一条加一条）与**分包**（来一组整组重画，适合设备端算好的 FFT 等）。文本日志自动识别名称、数值与单位，也支持 Simple Binary 与自定义帧。
 - **统计（Stats）** — RX / TX / 速率与通道指标仪表盘。
 - **烧录（Flash）** — 探针 + 芯片的固件烧录（.elf / .hex / .bin / .uf2），可选烧录后校验 / 复位、烧录并打开 RTT。
-- **协议（Protocol）** — 插件式协议面板，当前内置 **Modbus RTU**（CAN 等可通过协议注册表扩展）。
+- **信号分析** — 从原始采样窗口计算 FFT，支持矩形、Hann、Hamming 窗和 dB 切换。可添加数学通道，设置单次、自动或正常触发，或选两路数据绘制 XY 轨迹。
+- **协议（Protocol）** — Modbus RTU、经典 CAN / SLCAN 与 AT 指令。导入 DBC 后可将解码信号送入绘图。AT 页提供模组模板、响应耗时和 URC 提示。
+- **工程与回放** — 在设置中导出或打开 `.maxcomprj`。工程记录本页的连接选项、发送命令、规则和绘图配置，不保存 SSH 密码。打开工程会创建新标签页，连接和发送需手动启动。带时间戳的日志可调速、暂停和定位。无时间戳的文件按固定节拍回放。
+- **自动化** — 用文本、正则或 HEX 触发应答和告警，或编排发送、等待、延时及循环步骤。先核对当前设备与发送内容，再手动运行。支持 JSON 导入导出与测试报告。
 - **工具（Tools）** — 40+ 内嵌工程计算器（带手绘电路图、可点击的二进制码盘、KaTeX 公式渲染）：
   - 电路：555 定时器 / 衰减器（Pi / 桥T / 反射式 / T 型）/ 欧姆定律 / LED 限流 / 分压 / 分流 / RC 时间常数 / 电抗 / 滤波器 / 三相功率
   - 元器件：电阻色码 / 三位与 EIA-96 SMD 电阻 / SMD 电容 / 电容换算 / 串并联电阻电容 / 热敏电阻 NTC
@@ -47,9 +50,10 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 - **开关与端口**：设置页 →「AI 接入（MCP）」可随时开关、改监听端口并复制端点；
   **端口被占用会自动 +1**（界面会提示实际端口，请按端点上显示的配置客户端）
 - **环境变量**：`MAXCOM_MCP=off` 强制关闭、`MAXCOM_MCP_PORT=9000` 锁定端口（两者均优先于界面）
-- **能力**（27 个工具）：列串口（含 VID/PID/序列号/厂商）、列 USB / HID / 探针 / 芯片、列出与查询会话、
+- **能力**（32 个工具）：列串口（含 VID/PID/序列号/厂商）、列 USB / HID / 探针 / 芯片、列出与查询会话、
   连接 / 断开 / 发送 / 读回最近收发字节、收发统计与波形快照、DTR / RTS、自动重连、
   二进制捕获、probe-rs 固件烧录、X/Y/ZMODEM 文件传输
+- **自动调试** — `wait_for_pattern`、`send_and_expect`、`get_plot_stats` 与 `modbus_request`。可读取活动会话、近期接收数据和常见排障模板。
 - **与界面同步**：AI 的连接与收发**作用于你当前查看的标签页** —— 指示灯、收发区、终端、
   统计都是同一条链路。串口是独占资源，共享会话也避免了「AI 占着端口、界面连不上」
 
@@ -80,20 +84,25 @@ cargo test --workspace
 cd app
 npm install
 npm run dev          # 浏览器演示模式（自动注入模拟后端），http://localhost:1420
-npm run build        # 选择器校验 + tsc + vite + 冒烟 + 纯逻辑/DOM 回归测试
+npm run build        # 选择器、图标、tsc、Vite 双入口
+npm test             # 并发回归。npm run check 连续执行构建与测试
 
 # 桌面（Windows 推荐目标平台；Linux 需 webkit2gtk-4.1 开发包）
 npm run tauri dev
 npm run tauri build  # NSIS 安装包
 ```
 
+在仓库根目录运行 `cargo bench -p maxcom-core --bench stream`。基准按 8N1 下 1 Mbps 和 5 Mbps 每 10 ms 的有效载荷构造输入，分别为 1,000 和 5,000 字节。分包、染色、过滤和 ASCII 解析各自独立计时。平均每行耗时取每批耗时除以 20 或 100。FFT 单独按每个 1,024 点窗口计时。这些数据衡量内存处理能力，不包含串口和界面延迟。
+
 ## 📦 发布产物
+
+PR 的 Actions 提供 `MAXCOM-windows-x64`。上游 main 通过检查后更新 [Windows 预览版](https://github.com/fangxx3863/FXX-MAXCOM/releases/tag/beta)，包含便携 EXE 和 SHA-256 校验文件。
 
 推送 `v*` tag 会自动构建 Release；tag 中带 `-`（例如 `v0.2.0-rc.1`）会标记为 pre-release。
 
 - **Windows**：NSIS 安装器、便携单文件 `.exe`、便携单文件 `.zip`
 - **Linux**：`.deb` / `.AppImage`、便携单文件、便携单文件 `.zip`
-- **macOS**：`.dmg`、便携 `MAXCOM.app` 的 `.zip`
+- **macOS**（构建成功时）：`.dmg`、便携 `MAXCOM.app` 的 `.zip`
 - **Android**：可安装 `.apk`
 
 ## 📁 项目结构
@@ -102,11 +111,14 @@ npm run tauri build  # NSIS 安装包
 FXX-MAXCOM/
 ├── crates/
 │   ├── maxcom-core/      # 纯逻辑引擎（编码/分包/过滤/统计/绘图解析），全量单测
+│   ├── maxcom-core/benches/  # Criterion 流式处理与 FFT 基准
 │   ├── maxcom-engine/    # 传输层（串口/TCP/UDP/SSH/Telnet/RTT/USB/HID）+ 会话线程编排
 │   └── maxcom-mcp/       # MCP 服务端（AI 工具接口，feature `server`）
 ├── app/
 │   ├── src/              # 前端 TypeScript（Vite；xterm.js 终端，uPlot 波形）
-│   ├── src/pages/        # 终端 / 收发 / 绘图 / 统计 / 烧录 / 协议 / 工具 / 设置
+│   ├── src/app/          # 标签页、会话、设置和工程
+│   ├── src/locales/      # zh / en
+│   ├── src/pages/        # 终端 / 收发 / 绘图 / 统计 / 烧录 / 协议 / 自动化 / 工具 / 设置
 │   ├── src-tauri/        # Tauri 薄胶水（commands / events）
 │   └── scripts/          # 构建期回归测试（选择器/冒烟/plot/modbus/tools/DOM）
 ├── documents/            # 设计与决策单一事实源（契约 / ADR / SPEC，CI 可校验）
@@ -142,7 +154,10 @@ MAXCOM is a cross-platform desktop tool for embedded and field debugging, with a
 - **Plot** — real-time waveform with wheel / drag zoom and pan, freeze, two-cursor measurement and CSV / PNG export. Two modes: **Stream** (append each record) and **Package** (redraw a whole array at once, e.g. an FFT computed on the device). Text logs are parsed for names, values and units automatically; Simple Binary and custom frames are also supported.
 - **Stats** — RX / TX / rate and channel-metric dashboard.
 - **Flash** — probe + chip firmware flashing (.elf / .hex / .bin / .uf2), optional verify / reset after flashing, and flash-and-open RTT.
-- **Protocol** — plugin-based protocol panel; currently ships with **Modbus RTU** (CAN and others extensible via the protocol registry).
+- **Signal analysis** — Compute an FFT from raw samples with a rectangular, Hann or Hamming window and optional dB scaling. Add a math channel, use single, auto or normal triggering, or choose two channels for XY plots.
+- **Protocols** — Modbus RTU, classic CAN / SLCAN and AT commands. Import a DBC and plot decoded signals. The AT panel includes modem templates, response timing and URC indicators.
+- **Projects and replay** — Export a tab to `.maxcomprj` in Settings. Projects include connection settings, commands, rules and plot configuration. SSH passwords stay out of the file. Opening a project creates a new tab without connecting or sending. Play timestamped logs at different speeds, pause or seek. Untimed captures use a fixed interval.
+- **Automation** — Use text, regular expressions or hex bytes to trigger replies and alerts. Build sequences with sends, waits, delays and repeats. Verify the target and commands before starting. Plans support JSON import and export, with reports for test runs.
 - **Tools** — 40+ embedded engineering calculators (hand-drawn circuit diagrams, clickable binary code wheels, KaTeX formula rendering):
   - Circuit: 555 timer / attenuator (Pi / Bridged-T / Reflex / T) / Ohm's law / LED current limit / voltage divider / current divider / RC time constant / reactance / filter / three-phase power
   - Components: resistor color code / 3-digit and EIA-96 SMD resistors / SMD capacitors / capacitor conversion / series-parallel R-C / NTC thermistor
@@ -169,9 +184,10 @@ MAXCOM starts a **Model Context Protocol** server on launch, exposing its capabi
   configure your client with that)
 - **Environment**: `MAXCOM_MCP=off` force-disables it and `MAXCOM_MCP_PORT=9000` pins the port
   (both take precedence over the UI)
-- **Capabilities** (27 tools): list serial ports (with VID/PID/serial/manufacturer), list USB / HID /
+- **Capabilities** (32 tools): list serial ports (with VID/PID/serial/manufacturer), list USB / HID /
   probes / chips, list and inspect sessions, connect / disconnect / send / read back I/O, stats and
   plot snapshots, DTR / RTS, auto-reconnect, binary capture, probe-rs flashing, X/Y/ZMODEM transfer
+- **Debugging** — `wait_for_pattern`, `send_and_expect`, `get_plot_stats` and `modbus_request`, plus resources for session state and recent input and two troubleshooting prompts.
 - **In sync with the UI**: AI connections and I/O act on **the tab you are viewing** — indicator,
   log view, terminal and stats all share one link. Serial ports are exclusive, so a shared session
   also avoids "the AI holds the port and the UI can't connect"
@@ -203,20 +219,25 @@ cargo test --workspace
 cd app
 npm install
 npm run dev          # browser demo mode (auto-injects a mock backend), http://localhost:1420
-npm run build        # selector validation + tsc + vite + smoke + pure-logic/DOM regression tests
+npm run build        # selectors, icons, tsc and both Vite entries
+npm test             # parallel regressions. npm run check runs both steps
 
 # Desktop (Windows recommended target; Linux requires webkit2gtk-4.1 dev package)
 npm run tauri dev
 npm run tauri build  # NSIS installer
 ```
 
+From the repository root, run `cargo bench -p maxcom-core --bench stream`. At 1 and 5 Mbps with 8N1, a 10 ms payload is 1,000 or 5,000 bytes. Framing, coloring, filtering and ASCII parsing are timed independently. Divide each batch time by 20 or 100 to get time per line. FFT timings cover one 1,024-sample window. These in-memory measurements exclude device and UI latency.
+
 ## 📦 Release artifacts
+
+PR workflows provide a `MAXCOM-windows-x64` artifact. Successful upstream main builds refresh the [Windows beta](https://github.com/fangxx3863/FXX-MAXCOM/releases/tag/beta) with a portable EXE and SHA-256 checksum.
 
 Pushing a `v*` tag creates a release automatically. Tags containing `-` (for example `v0.2.0-rc.1`) are marked as pre-releases.
 
 - **Windows**: NSIS installer, portable single-file `.exe`, and portable `.zip`
 - **Linux**: `.deb` / `.AppImage`, portable single-file, and portable `.zip`
-- **macOS**: `.dmg` and a portable `MAXCOM.app` `.zip`
+- **macOS** packages a `.dmg` and a portable `MAXCOM.app` `.zip` when the build succeeds.
 - **Android**: installable `.apk`
 
 ## 📁 Project structure
@@ -225,11 +246,14 @@ Pushing a `v*` tag creates a release automatically. Tags containing `-` (for exa
 FXX-MAXCOM/
 ├── crates/
 │   ├── maxcom-core/      # pure logic engine (encoding/framing/filtering/stats/plot parsing), fully unit-tested
+│   ├── maxcom-core/benches/  # Criterion streaming and FFT benchmarks
 │   ├── maxcom-engine/    # transport layer (serial/TCP/UDP/SSH/Telnet/RTT/USB/HID) + session thread orchestration
 │   └── maxcom-mcp/       # MCP server (AI tool interface, feature `server`)
 ├── app/
 │   ├── src/              # frontend TypeScript (Vite; xterm.js terminal, uPlot waveform)
-│   ├── src/pages/        # terminal / log view / plot / stats / flash / protocol / tools / settings
+│   ├── src/app/          # tabs, sessions, settings, projects
+│   ├── src/locales/      # zh / en
+│   ├── src/pages/        # terminal / log view / plot / stats / flash / protocol / automation / tools / settings
 │   ├── src-tauri/        # Tauri thin glue (commands / events)
 │   └── scripts/          # build-time regression tests (selectors/smoke/plot/modbus/tools/DOM)
 ├── documents/            # single source of truth for design & decisions (contracts / ADR / SPEC, CI-validated)
