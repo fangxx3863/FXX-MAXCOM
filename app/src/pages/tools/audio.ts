@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { helpTip } from "../../help-tip";
 import {
   vToDbv, vToDbu, vToDbm, dbvToV, dbuToV, dbmToV, crest, type CrestWave, vrmsFromVpeak,
   vpeakFromVrms, voltageFromPowerMw, gainToDb, dbToGain, gainToNp, npToGain, AIR_Z0, paToSpl,
@@ -10,7 +11,7 @@ import { num, fmt, math, type ToolController } from "./common";
 export function buildAudioDb(host: HTMLElement): ToolController {
   host.innerHTML = `
     <div class="tool-panel">
-      <div class="tool-resultline">${t("tools.adb.hintLevel")}</div>
+      <div class="tool-section-head"><span>${t("tools.adb.level")}</span>${helpTip(t("tools.adb.hintLevel"))}</div>
       <div class="tool-grid">
         <div class="tool-field"><label>${t("tools.adb.z")}</label><div class="tool-inline"><input id="adb-z" class="proto-in" type="number" value="600" /><span class="tool-suffix">Ω</span></div></div>
         <div class="tool-field"><label>${t("tools.adb.wave")}</label><select id="adb-wave" class="tool-sel proto-in"><option value="sine">${t("tools.adb.sine")}</option><option value="square">${t("tools.adb.square")}</option><option value="triangle">${t("tools.adb.triangle")}</option></select></div>
@@ -26,23 +27,23 @@ export function buildAudioDb(host: HTMLElement): ToolController {
         <div class="tool-field"><label>dBu</label><div class="tool-inline"><input id="adb-dbu" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">dBu</span></div></div>
         <div class="tool-field"><label>dBV</label><div class="tool-inline"><input id="adb-dbv" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">dBV</span></div></div>
       </div>
-      <div class="tool-resultline">${t("tools.adb.hintGain")}</div>
+      <div class="tool-section-head"><span>${t("tools.adb.gainLabel")}</span>${helpTip(t("tools.adb.hintGain"))}</div>
       <div class="tool-grid">
         <div class="tool-field"><label>${t("tools.adb.gain")}</label><div class="tool-inline"><input id="adb-gain" class="proto-in" type="number" value="10" /><span class="tool-suffix">V/V</span></div></div>
         <div class="tool-field"><label>dB</label><div class="tool-inline"><input id="adb-gaindb" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">dB</span></div></div>
         <div class="tool-field"><label>Np</label><div class="tool-inline"><input id="adb-gainnp" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">Np</span></div></div>
       </div>
-      <div class="tool-resultline">${t("tools.adb.hintSource")}</div>
+      <div class="tool-section-head"><span>${t("tools.adb.source")}</span>${helpTip(t("tools.adb.hintSource"))}</div>
       <div class="tool-grid">
         <div class="tool-field"><label>${t("tools.adb.lw")}</label><div class="tool-inline"><input id="adb-lw" class="proto-in" type="number" value="120" /><span class="tool-suffix">dB</span></div></div>
         <div class="tool-field"><label>${t("tools.adb.pac")}</label><div class="tool-inline"><input id="adb-pac" class="proto-in" type="number" value="1" /><span class="tool-suffix">W</span></div></div>
       </div>
-      <div class="tool-resultline">${t("tools.adb.hintGeo")}</div>
+      <div class="tool-section-head"><span>${t("tools.adb.geo")}</span></div>
       <div class="tool-grid">
         <div class="tool-field"><label>${t("tools.adb.r")}</label><div class="tool-inline"><input id="adb-r" class="proto-in" type="number" value="1" /><span class="tool-suffix">m</span></div></div>
         <div class="tool-field"><label>${t("tools.adb.q")}</label><select id="adb-q" class="tool-sel proto-in"><option value="1">${t("tools.adb.q1")}</option><option value="2">${t("tools.adb.q2")}</option><option value="4">${t("tools.adb.q4")}</option><option value="8">${t("tools.adb.q8")}</option></select></div>
       </div>
-      <div class="tool-resultline">${t("tools.adb.hintMeasure")}</div>
+      <div class="tool-section-head"><span>${t("tools.adb.measure")}</span>${helpTip(t("tools.adb.hintMeasure"))}</div>
       <div class="tool-grid">
         <div class="tool-field"><label>${t("tools.adb.spl")}</label><div class="tool-inline"><input id="adb-spl" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">dBSPL</span></div></div>
         <div class="tool-field"><label>${t("tools.adb.sil")}</label><div class="tool-inline"><input id="adb-sil" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">dB</span></div></div>
@@ -51,8 +52,8 @@ export function buildAudioDb(host: HTMLElement): ToolController {
         <div class="tool-field"><label>${t("tools.adb.i")}</label><div class="tool-inline"><input id="adb-i" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">W/m²</span></div></div>
         <div class="tool-field"><label>${t("tools.adb.pa")}</label><div class="tool-inline"><input id="adb-pa" class="proto-in" type="number" placeholder="—" /><span class="tool-suffix">Pa</span></div></div>
       </div>
+      <div class="tool-section-head"><span>${t("tools.adb.formulaHead")}</span>${helpTip(t("tools.adb.footnote"))}</div>
       <div class="tool-formula" id="adb-formula"></div>
-      <div class="tool-resultline">${t("tools.adb.footnote")}</div>
     </div>`;
   const q = (id: string) => host.querySelector<HTMLInputElement>(id)!;
   const zEl = q("#adb-z");

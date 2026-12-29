@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { IS_TAURI } from "../api";
 import { getLang } from "../i18n";
+import { helpTipEl } from "../help-tip";
 import type { SessionApp } from "./session-controller";
 import "./project.css";
 
@@ -54,13 +55,13 @@ export function wireProject(s: SessionApp, restore: (project: Project) => void):
   card.className = "set-card wide project-files";
   const heading = document.createElement("div");
   heading.className = "set-card-head";
-  heading.textContent = tr("工程与离线回放", "Projects and offline replay");
+  heading.append(
+    tr("工程与离线回放", "Projects and offline replay"),
+    helpTipEl(tr("不含 SSH 密码；回放只读，上限 64 MiB。", "Excludes SSH passwords. Replay is read-only, max 64 MiB.")),
+  );
   const actions = document.createElement("div");
   actions.className = "project-actions";
-  const note = document.createElement("div");
-  note.className = "set-note";
-  note.textContent = tr("工程保存本页配置和命令，不含 SSH 密码。回放只读，最大 64 MiB。", "Projects include this tab’s settings and commands, excluding SSH passwords. Replay is read-only, up to 64 MiB.");
-  card.append(heading, actions, note);
+  card.append(heading, actions);
   s.el.querySelector(".settings-grid")!.prepend(card);
 
   const bar = document.createElement("div");

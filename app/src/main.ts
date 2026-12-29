@@ -4,6 +4,7 @@ import { t, applyStaticI18n } from "./i18n";
 import { IS_TAURI, IS_MOBILE, onRaw, onEntries, onState, onOptions } from "./api";
 import type { McpStatus, PlotSnapshotDto, StatsSnapshot } from "./types";
 import { applyIcons } from "./icons";
+import { wireHelpTips } from "./help-tip";
 import { wireThemeButton } from "./theme";
 import { openUrl as openExternal } from "@tauri-apps/plugin-opener";
 import type { MockPlot } from "./mockplot";
@@ -22,6 +23,7 @@ if (IS_MOBILE) {
 
 // 图标先填进静态 DOM 再留档模板：后面每个标签页克隆出来就带图标，不会闪
 applyIcons(document);
+wireHelpTips();
 wireTabs();
 
 // ── 全局事件路由：负载带 session 标签，分发到对应标签页 ──

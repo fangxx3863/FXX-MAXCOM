@@ -35,7 +35,6 @@ export class ToolsPage {
       <div class="tools-page">
         <div class="tools-header">
           <h3>${t("tools.catalog")}</h3>
-          <p>${t("tools.catalogSub")}</p>
           <div class="tools-search-wrap">${icon("search")}<input id="tools-search" class="tools-search" type="search" placeholder="${esc(t("tools.search"))}" autocomplete="off" /></div>
         </div>
         <div class="tools-grid" id="tools-grid"></div>
