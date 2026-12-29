@@ -266,12 +266,31 @@ settings.syncMcp();
   );
 };
 
-// 启动页淡出移除（HTML 内联元素，零依赖首帧即显）
+// 启动页淡出移除（HTML 内联元素，零依赖首帧即显）。
+// 桌面端配置了非 100% 缩放时，等原生 setZoom 完成并重绘后再淡出，避免进主页时从 100% 跳一下。
 {
   const splash = document.querySelector<HTMLElement>("#splash");
   if (splash) {
-    splash.style.transition = "opacity .25s ease";
-    splash.style.opacity = "0";
-    window.setTimeout(() => splash.remove(), 280);
+    const fadeOut = () => {
+      splash.style.transition = "opacity .25s ease";
+      splash.style.opacity = "0";
+      window.setTimeout(() => splash.remove(), 280);
+    };
+    if (IS_TAURI && settings.current.uiScale !== 100) {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(fallback);
+        fadeOut();
+      };
+      const fallback = window.setTimeout(finish, 1200);
+      void settings.zoomReady.then(() => {
+        if (done) return;
+        requestAnimationFrame(() => requestAnimationFrame(finish));
+      });
+    } else {
+      fadeOut();
+    }
   }
 }

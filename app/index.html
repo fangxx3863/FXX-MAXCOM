@@ -12,6 +12,19 @@
       try { new Intl.NumberFormat(navigator.language); }
       catch { Object.defineProperty(navigator, "language", { value: "en-US", configurable: true }); }
     </script>
+    <!-- 浏览器/演示模式下在首帧前应用已保存的界面缩放，避免进主页时从 100% 跳一下；
+         桌面端须走原生 WebView setZoom（避免 CSS zoom 导致坐标偏移），由 main.ts 等 setZoom 落地后再淡出启动页。 -->
+    <script>
+      (() => {
+        if ("__TAURI_INTERNALS__" in window) return;
+        try {
+          const n = Number(JSON.parse(localStorage.getItem("maxcom.settings") || "{}").uiScale);
+          if (Number.isFinite(n) && n >= 50 && n <= 300 && n !== 100) {
+            document.documentElement.style.zoom = String(n / 100);
+          }
+        } catch {}
+      })();
+    </script>
   </head>
   <body>
     <!-- 自绘标题栏（decorations:false）：品牌名 + 标签条 + 窗口控制；空白区可拖拽移动窗口 -->
