@@ -40,9 +40,13 @@ check("排队期间再点是取消：最终未连接", !s.ui && !s.eng && !s.bus
 check("被取消的连接没有发出去", before === (await page.evaluate(() => window.__ENG.calls.filter(([c]) => c === "connect").length)));
 
 // 连接被拒绝（MCP 已经连着）：界面跟上引擎的实际状态
-await page.evaluate(() => { const id = Object.keys(window.__ENG.sess)[0]; window.__ENG.sess[id].active = { type: "serial", port: "COM9" }; });
-await page.evaluate(() => { window.__ENG.delay.disconnect = 0; });
-await click();
+// 在同一个浏览器任务中设置后台连接并点击，避免 1 秒轮询在两步之间把「连接」改成「断开」。
+await page.evaluate((selector) => {
+  const e = window.__ENG;
+  e.sess[Object.keys(e.sess)[0]].active = { type: "serial", port: "COM9" };
+  e.delay.disconnect = 0;
+  document.querySelector(selector).click();
+}, cur("#connect-btn"));
 await sleep(200);
 s = await state();
 check("引擎里已有别的连接：先断开再连，界面显示已连接", s.ui && s.eng, s);
