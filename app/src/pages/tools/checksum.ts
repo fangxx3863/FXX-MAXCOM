@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { helpTip } from "../../help-tip";
 import { writeClipboard } from "../../contextmenu";
 import {
   CRC_VARIANTS, crcVariant as crcVariantFor, compute as checksumCompute,
@@ -168,42 +169,25 @@ export function buildChecksum(host: HTMLElement): ToolController {
       show(noteEl, false);
       return;
     }
-    const reflectTxt = (refin: boolean | undefined, refout: boolean | undefined) =>
+    const reflectShort = (refin: boolean | undefined, refout: boolean | undefined) =>
+      (refin || refout) ? t("tools.checksum.endLsb") : t("tools.checksum.endMsb");
+    const reflectTip = (refin: boolean | undefined, refout: boolean | undefined) =>
       (refin || refout) ? t("tools.checksum.reflectOn") : t("tools.checksum.reflectOff");
-    if (isCustomCrc()) {
-      const p = buildCustomParams();
-      if (!p) {
-        show(noteEl, false);
-        return;
-      }
-      const hexW = (v: number) => `0x${v.toString(16).toUpperCase().padStart(p.width / 4, "0")}`;
-      noteEl.innerHTML = `${esc(t("tools.checksum.noteCrc"))}<br>` +
-        `${t("tools.checksum.noteParams")}: ` +
-        `${t("tools.checksum.noteWidth")} <b>${p.width}</b>, ` +
-        `${t("tools.checksum.notePoly")} <b>${hexW(p.poly)}</b>, ` +
-        `${t("tools.checksum.noteInit")} <b>${hexW(p.init)}</b>, ` +
-        `${t("tools.checksum.noteXorout")} <b>${hexW(p.xorout)}</b>` +
-        `<br>${t("tools.checksum.noteEndian")}: <b>${reflectTxt(p.refin, p.refout)}</b>`;
-      show(noteEl, true);
-      return;
-    }
-    const variant = crcVariantFor(variantEl.value);
-    if (!variant) {
+    const p = isCustomCrc() ? buildCustomParams() : crcVariantFor(variantEl.value)?.params;
+    if (!p) {
       show(noteEl, false);
       return;
     }
-    const p = variant.params;
-    const hex = (v: number) => `0x${v.toString(16).toUpperCase().padStart(p.width / 4, "0")}`;
-    const refl = p.refin || p.refout
-      ? t("tools.checksum.reflectOn")
-      : t("tools.checksum.reflectOff");
-    noteEl.innerHTML = `${esc(t("tools.checksum.noteCrc"))}<br>` +
-      `${t("tools.checksum.noteParams")}: ` +
-      `${t("tools.checksum.noteWidth")} <b>${p.width}</b>, ` +
-      `${t("tools.checksum.notePoly")} <b>${hex(p.poly)}</b>, ` +
-      `${t("tools.checksum.noteInit")} <b>${hex(p.init)}</b>, ` +
-      `${t("tools.checksum.noteXorout")} <b>${hex(p.xorout)}</b>` +
-      `<br>${t("tools.checksum.noteEndian")}: <b>${refl}</b>`;
+    const hexW = (v: number) => `0x${v.toString(16).toUpperCase().padStart(p.width / 4, "0")}`;
+    const tipText = `${t("tools.checksum.noteCrc")}\n${t("tools.checksum.noteEndian")}: ${reflectTip(p.refin, p.refout)}`;
+    noteEl.innerHTML =
+      `<span class="head-with-tip"><span>` +
+      `${t("tools.checksum.noteWidth")} <b>${p.width}</b> · ` +
+      `${t("tools.checksum.notePoly")} <b>${hexW(p.poly)}</b> · ` +
+      `${t("tools.checksum.noteInit")} <b>${hexW(p.init)}</b> · ` +
+      `${t("tools.checksum.noteXorout")} <b>${hexW(p.xorout)}</b> · ` +
+      `<b>${reflectShort(p.refin, p.refout)}</b>` +
+      `</span>${helpTip(tipText)}</span>`;
     show(noteEl, true);
   };
 

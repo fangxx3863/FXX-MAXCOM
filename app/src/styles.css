@@ -881,7 +881,35 @@ mark.find-mark {
   font-weight: 600; font-size: var(--fs-md);
   border-bottom: 1px solid var(--border);
 }
-.set-card-head [data-icon] { color: var(--accent-text); --icon-size: 18px; }
+.set-card-head > [data-icon] { color: var(--accent-text); --icon-size: 18px; }
+.head-with-tip { display: inline-flex; align-items: center; gap: 6px; }
+.set-label-wrap { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.tool-section-head {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--fg-dim); font-size: var(--fs-sm); font-weight: 600;
+}
+.help-tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: 18px; height: 18px; border-radius: 50%;
+  color: var(--fg-dim); cursor: help; --icon-size: 14px;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.help-tip [data-icon] { color: inherit; --icon-size: 14px; display: inline-flex; }
+.help-tip:hover, .help-tip:focus-visible, .help-tip.active {
+  color: var(--accent-text); background: var(--hover-ghost); outline: none;
+}
+.help-tip:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
+.help-popover {
+  position: fixed; z-index: 10050; pointer-events: none;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 7px 10px; border-radius: var(--r-md);
+  background: var(--bg3); border: 1px solid var(--border);
+  color: var(--fg); font-size: var(--fs-sm); font-weight: 400; line-height: 1.55;
+  white-space: pre-line; word-break: break-word; box-shadow: var(--shadow-pop);
+  opacity: 0; transform: translateY(2px); transition: opacity 0.1s ease, transform 0.1s ease;
+}
+.help-popover.open { opacity: 1; transform: translateY(0); }
+.help-popover.hidden { display: none; }
 
 /* ── 统计页 ── */
 #page-stats { user-select: text; }
@@ -933,12 +961,10 @@ mark.find-mark {
 .flash-progress-label { font-size: var(--fs-sm); color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 .flash-sep { border: none; border-top: 1px solid var(--border); margin: var(--sp-2) 0; width: 100%; }
 .flash-card h4 { margin: 0; font-size: var(--fs-md); }
-.flash-hint { font-size: var(--fs-sm); color: var(--fg-dim); margin: 0; }
 
 /* ── 设置页 ── */
 .settings-body { max-width: 1080px; }
-.settings-header { display: flex; align-items: center; justify-content: space-between; }
-.hint-p { color: var(--fg-dim); font-size: var(--fs-sm); margin: 2px 0 14px; }
+.settings-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .settings-grid {
   grid-auto-flow: dense;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
@@ -956,8 +982,12 @@ mark.find-mark {
 .set-note + .set-field { margin-top: var(--sp-1); }
 .set-note:empty { display: none; }
 
-/* 数值显示卡片：预览行用等宽数字，切模式时小数点不跳；样例会换行，不能被卡片裁掉 */
-.set-num-preview { font-variant-numeric: tabular-nums; white-space: normal; line-height: 1.7; }
+/* 数值显示卡片：单行等宽样例，切模式时小数点不跳 */
+.set-num-preview {
+  font-family: var(--mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: var(--fg-dim); margin-top: 2px;
+}
 /* auto 模式没有可调的位数：整行置灰，而不是留一个「改了也没反应」的输入框 */
 .set-field.is-disabled { opacity: 0.45; }
 .set-field.is-disabled input { cursor: not-allowed; opacity: 1; }

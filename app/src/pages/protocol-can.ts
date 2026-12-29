@@ -1,6 +1,7 @@
 // Rust 负责帧、位序和 DBC 运算。WebView 负责按批调用、过滤与标签页生命周期。
 import { invoke, Resource } from "@tauri-apps/api/core";
 import { t } from "../i18n";
+import { helpTip } from "../help-tip";
 import type { ProtoController, ProtoCtx } from "./protocol";
 
 interface Frame {
@@ -78,8 +79,7 @@ export class CanPanel implements ProtoController {
               <button class="ghost" data-can-remove>${t("protocol.can.remove")}</button>
             </div>
             <div class="proto-result" data-can-db role="status"></div>
-            <label class="proto-result"><input type="checkbox" data-can-plot /> ${t("protocol.can.plot")}</label>
-            <div class="proto-result" style="word-break:normal">${t(ctx.plotSignals ? "protocol.can.hint" : "protocol.can.noPlot")}</div>
+            <div class="proto-result head-with-tip"><label><input type="checkbox" data-can-plot /> ${t("protocol.can.plot")}</label>${helpTip(t(ctx.plotSignals ? "protocol.can.hint" : "protocol.can.noPlot"))}</div>
           </div>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { IS_TAURI, pickSavePath, saveTextFile } from "../api";
 import { downloadTextFile } from "../capture";
 import { t } from "../i18n";
+import { helpTip } from "../help-tip";
 import { icon, type IconName } from "../icons";
 import "./automation.css";
 
@@ -121,8 +122,8 @@ export class AutomationPage {
   private readonly reportButton = button("report", "download", () => this.save("report"));
 
   constructor(private root: HTMLElement, private session: string, private ready: () => boolean) {
-    root.innerHTML = `<div class="auto-top"><h3>${label("title")}</h3></div>
-      <p>${label("note")}</p><div class="auto-controls"></div>
+    root.innerHTML = `<div class="auto-top"><h3 class="head-with-tip"><span>${label("title")}</span>${helpTip(label("note"))}</h3></div>
+      <div class="auto-controls"></div>
       <section class="auto-record"><div class="auto-top"><h4>${label("log")}</h4></div></section>`;
     const top = root.querySelector(".auto-top")!;
     this.status.className = "auto-badge";

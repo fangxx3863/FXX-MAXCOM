@@ -111,7 +111,6 @@ export function buildUnitConverter(
           <div class="tool-inline"><input class="tool-output proto-in" readonly placeholder="—" /><select class="tool-sel proto-in">${optionsHtml(units, toId)}</select></div>
         </div>
       </div>
-      <div class="tool-resultline">${t("tools.formula")}: ${t("tools.unitConverterNote")}</div>
     </div>`;
   const input = host.querySelector<HTMLInputElement>(".tool-input")!;
   const output = host.querySelector<HTMLInputElement>(".tool-output")!;

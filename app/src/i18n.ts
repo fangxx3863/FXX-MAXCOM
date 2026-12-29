@@ -63,6 +63,7 @@ function syncHtmlLang() {
  *  - data-i18n-placeholder   → placeholder 属性
  *  - data-i18n-label="key"   → optgroup 的 label 属性
  *  - data-i18n-empty="key"   → data-empty 属性（容器为空时由 CSS 显示的空状态文案）
+ *  - data-i18n-tip="key"     → 「?」悬停提示的 data-tip 与 aria-label
  * 只改 textContent，因此要求带 data-i18n 的元素只能包含纯文本（不得混有控件）。
  */
 export function applyStaticI18n(root: ParentNode = document): void {
@@ -81,5 +82,10 @@ export function applyStaticI18n(root: ParentNode = document): void {
   });
   root.querySelectorAll<HTMLElement>("[data-i18n-empty]").forEach((el) => {
     el.dataset.empty = t(el.dataset.i18nEmpty!);
+  });
+  root.querySelectorAll<HTMLElement>("[data-i18n-tip]").forEach((el) => {
+    const tip = t(el.dataset.i18nTip!);
+    el.dataset.tip = tip;
+    el.setAttribute("aria-label", tip);
   });
 }

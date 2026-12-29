@@ -375,8 +375,7 @@
               <p id="flash-status" class="flash-status"></p>
 
               <hr class="flash-sep" />
-              <h4 data-i18n="flash.modemTitle">串口 BL 传输（X/Y/ZMODEM）</h4>
-              <p class="flash-hint" data-i18n="flash.modemHint">复用顶栏当前连接向 Bootloader 发送文件（先连好串口/TCP/SSH 等）。传输期间独占链路。</p>
+              <h4 class="head-with-tip"><span data-i18n="flash.modemTitle">串口 BL 传输（X/Y/ZMODEM）</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="flash.modemHint"><i data-icon="help" aria-hidden="true"></i></span></h4>
               <div class="flash-field">
                 <span class="set-label" data-i18n="flash.protocol">协议</span>
                 <div id="modem-proto-dd" class="flash-dd"></div>
@@ -402,7 +401,6 @@
               <h3 data-i18n="settings.appearance">外观</h3>
               <button id="set-reset" class="ghost" title="恢复所有外观设置为默认值" data-i18n-title="settings.reset.title" data-i18n="settings.reset">恢复默认</button>
             </div>
-            <p class="hint-p" data-i18n="settings.hint">设置即时生效并保存在浏览器本地。恢复默认可点击右上角按钮。</p>
             <div class="settings-grid">
               <div class="set-card">
                 <div class="set-card-head"><i data-icon="window" aria-hidden="true"></i><span data-i18n="settings.windowCard">窗口设置</span></div>
@@ -413,7 +411,6 @@
                     <span class="slider"></span>
                   </label>
                 </div>
-                <div class="set-note" data-i18n="settings.rememberWindowNote">记住上次关闭时的窗口位置与尺寸，下次打开时自动还原。</div>
               </div>
               <div class="set-card">
                 <div class="set-card-head"><i data-icon="zoom-in" aria-hidden="true"></i><span data-i18n="settings.uiScaleCard">界面缩放</span></div>
@@ -428,10 +425,9 @@
                     <option value="150">150%</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.uiScaleNote">按比例整体缩放界面（等效 DPI 缩放）。100% 即相对当前窗体尺寸，设置即时生效。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="plug" aria-hidden="true"></i><span data-i18n="settings.portCard">串口显示名称</span></div>
+                <div class="set-card-head"><i data-icon="plug" aria-hidden="true"></i><span data-i18n="settings.portCard">串口显示名称</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.portNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <label class="set-field port-name-field">
                   <span class="set-label" data-i18n="settings.portSource">名称来源</span>
                   <select id="set-port-name">
@@ -440,16 +436,14 @@
                     <option value="product" data-i18n="settings.portProduct">USB 产品名 (iProduct)</option>
                   </select>
                 </label>
-                <div class="set-note" data-i18n="settings.portNote">自动模式仅在系统名称为空或通用时优先显示 USB 产品名。没有产品名时保留系统名称。</div>
               </div>
               <div class="set-card wide">
                 <div class="set-card-head"><i data-icon="palette" aria-hidden="true"></i><span data-i18n="settings.themeCard">配色</span></div>
                 <!-- 色卡由 theme.ts 按主题清单生成 -->
                 <div id="set-theme" role="group"></div>
-                <div class="set-note" data-i18n="settings.themeNote">选择“跟随系统”时会根据操作系统的深色/浅色模式自动切换。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="image" aria-hidden="true"></i><span data-i18n="settings.chartCard">图表导出</span></div>
+                <div class="set-card-head"><i data-icon="image" aria-hidden="true"></i><span data-i18n="settings.chartCard">图表导出</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.chartStyleNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.chartStyle">导出样式</span>
                   <select id="set-chart-style">
@@ -457,10 +451,9 @@
                     <option value="paper" data-i18n="chartstyle.paper">论文风格（白底）</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.chartStyleNote">控制右键复制/导出的图表图像风格。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="decimal" aria-hidden="true"></i><span data-i18n="settings.numFmtCard">数值显示</span></div>
+                <div class="set-card-head"><i data-icon="decimal" aria-hidden="true"></i><span data-i18n="settings.numFmtCard">数值显示</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.numFmtNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.numFmtMode">统计表格式</span>
                   <select id="set-num-fmt-mode">
@@ -474,11 +467,10 @@
                   <span class="set-label" id="set-num-fmt-digits-label">小数位数</span>
                   <input id="set-num-fmt-digits" type="number" min="0" max="10" step="1" value="4" />
                 </div>
-                <div class="set-note set-num-preview" id="set-num-fmt-preview"></div>
-                <div class="set-note" data-i18n="settings.numFmtNote">作用于统计页的通道指标表。自适应=常规量级固定 4 位小数、超大或超小值用科学计数法；固定有效位数按总位数算（万用表「6 位半」的 7 位显示即选 7 位）；科学计数法只调尾数小数位。</div>
+                <div class="set-note set-num-preview" id="set-num-fmt-preview" data-i18n-title="settings.numFmtPreview.title"></div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="log-capture" aria-hidden="true"></i><span data-i18n="settings.captureLogFmtCard">捕获日志格式</span></div>
+                <div class="set-card-head"><i data-icon="log-capture" aria-hidden="true"></i><span data-i18n="settings.captureLogFmtCard">捕获日志格式</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.captureLogFmtNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.captureLogFmt">保存格式</span>
                   <select id="set-capture-log-fmt">
@@ -488,10 +480,9 @@
                     <option value="follow" data-i18n="captureLogFmt.follow">跟随页面</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.captureLogFmtNote">日志捕获每行的时间戳前缀。跟随页面=随当前标签页时间戳模式。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="tiles" aria-hidden="true"></i><span data-i18n="settings.explodeCard">爆炸视图</span></div>
+                <div class="set-card-head"><i data-icon="tiles" aria-hidden="true"></i><span data-i18n="settings.explodeCard">爆炸视图</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.explodeNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.explodeType">显示页面</span>
                   <select id="set-explode-type">
@@ -507,10 +498,9 @@
                     <option value="dwindle" data-i18n="explode.layout.dwindle">斜向 (Dwindle)</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.explodeNote">顶栏右键 → 爆炸视图，平铺所有已连接会话；拖动会话标题可换位，按 Esc 或右上角关闭按钮退出。</div>
               </div>
               <div class="set-card">
-                <div class="set-card-head"><i data-icon="globe" aria-hidden="true"></i><span data-i18n="settings.langCard">语言</span></div>
+                <div class="set-card-head"><i data-icon="globe" aria-hidden="true"></i><span data-i18n="settings.langCard">语言</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.langNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.lang">界面语言</span>
                   <select id="set-lang">
@@ -518,7 +508,6 @@
                     <option value="en" data-i18n="lang.en">English</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.langNote">切换语言将刷新界面（标签页与设置会保留）。</div>
               </div>
               <div class="set-card">
                 <div class="set-card-head"><i data-icon="transfer" aria-hidden="true"></i><span data-i18n="settings.logCard">收发区</span></div>
@@ -536,20 +525,17 @@
                     <option value='system-ui, sans-serif' data-i18n="settings.fontSystem">系统默认（非等宽）</option>
                   </select>
                 </div>
-                <div class="set-note" data-i18n="settings.logNote">影响日志视图与 HEX 显示的字体。</div>
                 <div class="set-field">
-                  <span class="set-label" data-i18n="settings.logPageRows">每页行数</span>
+                  <span class="set-label-wrap"><span class="set-label" data-i18n="settings.logPageRows">每页行数</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.logPageRowsNote"><i data-icon="help" aria-hidden="true"></i></span></span>
                   <input id="set-log-page-rows" type="number" min="50" max="5000" step="50" />
                 </div>
-                <div class="set-note" data-i18n="settings.logPageRowsNote">懒加载窗口：越小越流畅、占内存越少。</div>
                 <div class="set-field">
-                  <span class="set-label" data-i18n="settings.logDirMark">收发方向标记</span>
+                  <span class="set-label-wrap"><span class="set-label" data-i18n="settings.logDirMark">收发方向标记</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.logDirMarkNote"><i data-icon="help" aria-hidden="true"></i></span></span>
                   <label class="toggle-switch">
                     <input type="checkbox" id="set-log-dir-mark" checked />
                     <span class="slider"></span>
                   </label>
                 </div>
-                <div class="set-note" data-i18n="settings.logDirMarkNote">在时间戳后标出 ← 接收 / → 发送。仅在开启「本地回显」时显示——回显关闭时日志里只有接收行，标记没有信息量。</div>
               </div>
               <div class="set-card">
                 <div class="set-card-head"><i data-icon="terminal" aria-hidden="true"></i><span data-i18n="settings.termCard">终端</span></div>
@@ -557,10 +543,9 @@
                   <span class="set-label" data-i18n="settings.termSize">终端字号</span>
                   <input id="set-term-size" type="number" min="8" max="32" />
                 </div>
-                <div class="set-note" data-i18n="settings.termNote">xterm 终端模拟器的显示字号。</div>
               </div>
               <div class="set-card" id="set-mcp-card">
-                <div class="set-card-head"><i data-icon="robot" aria-hidden="true"></i><span data-i18n="settings.mcpCard">AI 接入（MCP）</span></div>
+                <div class="set-card-head"><i data-icon="robot" aria-hidden="true"></i><span data-i18n="settings.mcpCard">AI 接入（MCP）</span><span class="help-tip" tabindex="0" role="button" data-i18n-tip="settings.mcpNote"><i data-icon="help" aria-hidden="true"></i></span></div>
                 <div class="set-field">
                   <span class="set-label" data-i18n="settings.mcpEnable">启用 MCP 服务</span>
                   <label class="toggle-switch">
@@ -580,7 +565,6 @@
                   </div>
                 </div>
                 <div class="set-note" id="set-mcp-status"></div>
-                <div class="set-note" data-i18n="settings.mcpNote">把端点加为 MCP 服务器，AI 助手即可列出串口、收发数据、烧录固件。服务只监听本机回环地址；环境变量 MAXCOM_MCP=off 可永久关闭。</div>
               </div>
               <div class="set-card set-about">
                 <div class="set-card-head"><i data-icon="user" aria-hidden="true"></i><span data-i18n="settings.aboutCard">关于</span></div>
@@ -595,7 +579,6 @@
                   <span class="set-label" data-i18n="settings.aboutGithub">GitHub</span>
                   <a class="set-about-link" href="https://github.com/fangxx3863/FXX-MAXCOM" target="_blank" rel="noopener nofollow"><span>FXX-MAXCOM</span><i data-icon="external" aria-hidden="true"></i></a>
                 </div>
-                <div class="set-note" data-i18n="settings.aboutHint">欢迎 Star / Issue，参与开源共建。</div>
               </div>
             </div>
           </div>
