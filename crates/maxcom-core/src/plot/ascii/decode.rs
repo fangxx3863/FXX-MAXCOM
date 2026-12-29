@@ -2,19 +2,27 @@
 
 use super::{strip_log_prefix, Body, Cow};
 
-/// `23,5;41,2`：手选了别的分隔符，单元格里的逗号是小数点。只改整格是「数字,数字」的
+/// 手选分隔符时，仅将整格的十进制小数逗号改成点。前后缀与所有字节偏移保持不变。
 pub(super) fn point_decimals(text: &str, body: Body, delimiter: char) -> String {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    let cells = text[body.start..body.end].split(delimiter).map(|cell| {
-        let number = cell.trim().trim_start_matches(['-', '+']);
-        match number.split_once(',') {
-            Some((a, b)) if digits(a) && digits(b) => cell.replace(',', "."),
-            _ => cell.to_string(),
+    // 每个替换都恰好占一个字节。直接写入结果，避免逐格分配、收集和二次拼接。
+    let mut result = String::with_capacity(text.len());
+    result.push_str(&text[..body.start]);
+    for field in text[body.start..body.end].split_inclusive(delimiter) {
+        let cell = field.strip_suffix(delimiter).unwrap_or(field);
+        if let Some((left, right)) = cell.split_once(',') {
+            if digits(left.trim_start().trim_start_matches(['-', '+'])) && digits(right.trim_end())
+            {
+                result.push_str(left);
+                result.push('.');
+                result.push_str(&field[left.len() + 1..]);
+                continue;
+            }
         }
-    });
-    let cells: Vec<String> = cells.collect();
-    let (head, tail) = (&text[..body.start], &text[body.end..]);
-    format!("{head}{}{tail}", cells.join(&delimiter.to_string()))
+        result.push_str(field);
+    }
+    result.push_str(&text[body.end..]);
+    result
 }
 
 /// 过滤前缀的位置：行首，或紧跟在日志前缀之后（`I (12) TAG: $PID …`）
@@ -63,5 +71,31 @@ pub(super) fn decode_line(raw: &[u8]) -> Cow<'_, str> {
         Cow::Owned(crate::ansistrip::strip_ansi_spaced(&text))
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_fields_keep_the_original_coordinates() {
+        for (input, want, delimiter) in [
+            ("+1,3 ; -2,0;5,; ,6;;", "+1.3 ; -2.0;5,; ,6;;", ';'),
+            ("1,2,3|rpm=2,0|3,4 V|10,5", "1,2,3|rpm=2,0|3,4 V|10.5", '|'),
+            ("中文\t+3,14\t-0,25\t", "中文\t+3.14\t-0.25\t", '\t'),
+            ("1 ,2;1, 2; 1,2 ", "1 ,2;1, 2; 1.2 ", ';'),
+        ] {
+            let head = "[01,02] ";
+            let s = format!("{head}{input}\r\n");
+            let body = Body {
+                start: head.len(),
+                end: head.len() + input.len(),
+                ..Default::default()
+            };
+            let out = point_decimals(&s, body, delimiter);
+            assert_eq!(out.len(), s.len());
+            assert_eq!(out, format!("{head}{want}\r\n"));
+        }
     }
 }
