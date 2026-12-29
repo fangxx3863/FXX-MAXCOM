@@ -2,6 +2,8 @@ import type { zh } from "./zh";
 
 export const en = {
   // ── Common ──
+  "project.readOnly": "Offline replay is read-only",
+  "project.busy": "Disconnect the current session or wait for the operation to finish",
   "common.ok": "OK",
   "common.clear": "Clear",
   "common.add": "Add",

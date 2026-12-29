@@ -1,5 +1,7 @@
 export const zh = {
   // ── 通用 ──
+  "project.readOnly": "离线回放只读",
+  "project.busy": "请先断开当前连接或等待操作结束",
   "common.ok": "确定",
   "common.clear": "清空",
   "common.add": "添加",

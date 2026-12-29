@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 读线程的收尾，无论怎样退出都会执行。关闭总线后，日志 / 绘图线程取完积压的数据自行结束。
-struct ReaderExit {
-    status: Arc<SessionStatus>,
-    bus: Arc<Bus>,
+pub(super) struct ReaderExit {
+    pub(super) status: Arc<SessionStatus>,
+    pub(super) bus: Arc<Bus>,
 }
 
 impl Drop for ReaderExit {

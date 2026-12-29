@@ -200,7 +200,7 @@ export class SessionApp {
     // 静态标签（data-i18n）按当前语言落地
     applyStaticI18n(this.el);
 
-    this.api = makeApi(id);
+    this.api = makeApi(id, () => this.replayReadOnly);
     this.ssh = new SshSettings(this.el, this.api);
 
     // 快照派生数据先解析（页面构造时要用）
@@ -216,7 +216,7 @@ export class SessionApp {
       id,
       api: this.api,
       q: (selector) => this.q(selector),
-      blocked: () => this.serverWithoutPeer,
+      blocked: () => this.replayReadOnly || this.serverWithoutPeer,
       baud: () => this.baudDd.value,
       syncDirMark: () => this.syncDirMark(),
       setHint: (message, isError) => this.setHint(message, isError),
@@ -298,7 +298,7 @@ export class SessionApp {
       width: 120,
       onChange: (v) => {
         // 已连接时改波特率 → 自动断开并按新波特率重连（无需手动断开再连）
-        if (this.connected && this.connKind === "serial" && this.baudRate() !== null) {
+        if (this.connected && !this.replayReadOnly && this.connKind === "serial" && this.baudRate() !== null) {
           // 重新构造配置：只改 baud，其余用「当前已建立连接的同一套参数」——toggleConnect(true)
           // 会重读各下拉当前值，这正好把用户需调整的参数一并应用。
           this.setHint(t("conn.baud.reconnect", { baud: v }), false);
@@ -653,7 +653,30 @@ export class SessionApp {
   private releasing: Promise<void> | null = null;
   private checkingState = false;
   /** 上次上报的实际类型，独立于正在编辑的「下次连接」下拉框。 */
-  private linkedKind?: ConnKind;
+  private linkedKind?: ConnState["kind"];
+  private loadingReplay = false;
+
+  private get replayReadOnly() {
+    return this.loadingReplay || this.linkedKind === "replay";
+  }
+
+  /** 文件读取期间先关掉旧发送任务。即使设备状态事件漏到，也从引擎核对一次。 */
+  async openReplay<T>(load: () => Promise<T>): Promise<T> {
+    if (this.connected || this.opening || this.releasing || this.loadingReplay || this.isBusy()) {
+      throw new Error(t("project.busy"));
+    }
+    this.loadingReplay = true;
+    this.sender.changePeer();
+    this.renderConnUI();
+    try {
+      const progress = await load();
+      if (this.host.sessions.get(this.id) === this) await this.syncConnState();
+      return progress;
+    } finally {
+      this.loadingReplay = false;
+      if (this.host.sessions.get(this.id) === this) this.renderConnUI();
+    }
+  }
   /** 断开后清屏才启用，旧链路仍在排空的日志不应再次进入显示区。 */
   waitForFreshLog = false;
   /** 正在发起连接：期间的重复点击不理会 */
@@ -664,6 +687,7 @@ export class SessionApp {
   private stateSeq = 0;
 
   private async toggleConnect(forceConnect = false) {
+    if (this.loadingReplay || (forceConnect && this.replayReadOnly)) return;
     if (!this.host.sessions.has(this.id)) return; // 标签页已关：「烧录并运行」烧完才走到这里
     // 已连接 → 断开；连接中 / 自动重连中 → 「取消」。
     // 界面先变，不等握手返回（SSH 最长 20s），也要能掐断自动重连循环
@@ -715,6 +739,10 @@ export class SessionApp {
     await this.releasing;
     try {
       const st = await this.api.connState();
+      if (st.connected && st.kind === "replay") {
+        this.applyConnState(st, true);
+        return;
+      }
       backend = st.connected || st.phase === "reconnecting";
     } catch {
       /* 查询失败：沿用本地状态 */
@@ -924,8 +952,8 @@ export class SessionApp {
   }
 
   /** 切换客户端不会关闭监听会话，发送队列、定时器和分块文件仍须在这里分界。 */
-  private changePeer(next?: string) {
-    if (this.tcpPeer === next) return;
+  private changePeer(next?: string, sourceChanged = false) {
+    if (this.tcpPeer === next && !sourceChanged) return;
     this.tcpPeer = next;
     this.sender.changePeer();
     this.terminalPage.clear();
@@ -941,9 +969,11 @@ export class SessionApp {
     // 后端的 connecting 在旧队列排空后发出。即便随后漏掉 connected，也要接住新连接首包。
     if (!queried && s.phase === "connecting") this.waitForFreshLog = false;
     const kindChanged = this.linkedKind !== s.kind;
+    const wasReplay = this.linkedKind === "replay";
     this.linkedKind = s.connected ? s.kind : undefined;
     this.connected = s.connected;
-    this.changePeer(this.linkedKind === "tcp_server" ? s.tcp_peer : undefined);
+    // 回放与真实链路之间不能继承文件分块、定时器、循环发送和排队中的写入。
+    this.changePeer(this.linkedKind === "tcp_server" ? s.tcp_peer : undefined, wasReplay !== (this.linkedKind === "replay"));
     this.phase = phaseOf(s);
     this.reconnectAttempt = s.attempt ?? 0;
     // 空 label（连接中/已取消）保留上一次的连接标签，避免顶栏文案闪空
@@ -953,7 +983,7 @@ export class SessionApp {
     // 只在链路确实可用时回填；断开态不回填，让用户的选择留着便于原样重连。
     // 注意只回填**类型**、不动地址输入：那些字段是用户"下一次连接"的填写区，
     // 本次链路的确切目标由顶栏 #conn-label（引擎给的 label）权威表示。
-    if (s.connected && s.kind && s.kind !== this.connKind && (!queried || kindChanged || !wasConnected)) {
+    if (s.connected && s.kind && s.kind !== "replay" && s.kind !== this.connKind && (!queried || kindChanged || !wasConnected)) {
       this.switchConnKind(s.kind, true);
       this.host.markSnapDirty(); // 可能是后台标签，定时比对只看当前标签
     }
@@ -967,10 +997,10 @@ export class SessionApp {
     }
     if (!s.connected) this.terminalPage.clear();
     else if (this.isRemoteTerminal()) this.terminalPage.syncPtySize();
-    this.protocolPage.setConnected(s.connected && !this.serverWithoutPeer);
+    this.protocolPage.setConnected(s.connected && this.linkedKind !== "replay" && !this.serverWithoutPeer);
     this.renderConnUI();
     this.host.renderTabs();
-    if (s.connected && !wasConnected) this.onLinkUp();
+    if (s.connected && !wasConnected && this.linkedKind !== "replay") this.onLinkUp();
   }
 
   /** 链路建立后的补发（显式连接的绘图格式 + DTR/RTS + SSH/Telnet 窗口尺寸） */
@@ -1014,6 +1044,7 @@ export class SessionApp {
 
     // 按钮：连接 / 连接中（取消，带转圈）/ 断开
     const btn = this.q<HTMLButtonElement>("#connect-btn");
+    btn.disabled = this.loadingReplay;
     const server = (this.connected ? this.linkedKind : this.connKind) === "tcp_server";
     btn.textContent = busy ? t("conn.cancel")
       : this.connected ? t(server ? "tcp.stop" : "conn.disconnect")
@@ -1120,7 +1151,7 @@ export class SessionApp {
     // 规则面板：初始规则来自标签快照；变更即推本会话引擎，值级持久化交给轮询
     this.rulesPanel = new RulesPanel(this.el, this.api, rules0, this.host.saveTabs);
     // 协议页：传输复用本会话顶部栏连接（发送走 api.send，响应走 onRaw 原始流）
-    this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected && !this.serverWithoutPeer);
+    this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected && !this.replayReadOnly && !this.serverWithoutPeer);
     // 工具页：纯前端计算器目录，不依赖连接
     this.toolsPage = new ToolsPage(this.q("#page-tools"));
 

@@ -205,6 +205,11 @@ impl SessionManager {
             .name("replay".into())
             .spawn(move || {
                 let _lease = lease;
+                // 与真实读线程一致，异常退出时也要关闭订阅，否则停止时会一直等消费线程退出。
+                let _exit = super::reconnect::ReaderExit {
+                    status,
+                    bus: bus.clone(),
+                };
                 if ready.recv().is_ok() {
                     capture.drive(
                         &control,
@@ -213,8 +218,6 @@ impl SessionManager {
                         || bus.stream_boundary(now_mono_ms()),
                     );
                 }
-                bus.close();
-                status.end(|| ());
             })
             .map_err(|e| e.to_string())?;
         active.threads.handles.push(worker);
@@ -229,10 +232,11 @@ impl SessionManager {
     }
 
     pub fn replay_control(&self, action: Action) -> Result<Progress, String> {
-        self.with_active(|a| match &a.source {
-            Source::Replay(replay) => replay.control(action),
-            Source::Live(_) => Err("当前会话未回放".into()),
-        })?
+        let guard = self.active.lock().unwrap();
+        match guard.as_ref().map(|a| &a.source) {
+            Some(Source::Replay(replay)) => replay.control(action),
+            _ => Err("当前会话未回放".into()),
+        }
     }
 
     pub fn stop_replay(&self) -> Result<(), String> {

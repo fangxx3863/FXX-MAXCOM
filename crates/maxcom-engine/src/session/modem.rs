@@ -53,7 +53,7 @@ impl SessionManager {
             "replay" => Err("离线回放不支持 MODEM 传输".to_string()),
             _ => Ok(()),
         };
-        self.with_active(check_source).map_err(|_| NEEDS_LINK)??;
+        check_source(self.active.lock().unwrap().as_ref().ok_or(NEEDS_LINK)?)?;
         // 整个读进内存：传输要好几分钟，其间重新编译会改写这个文件。
         // 也借此先确认文件可读 —— 路径有误时不该白白断开现有连接
         let data = std::fs::read(&path).map_err(|e| format!("打开文件失败: {e}"))?;

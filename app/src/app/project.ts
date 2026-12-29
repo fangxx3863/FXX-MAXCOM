@@ -17,13 +17,32 @@ const admitted = new Set(["serial", "tcp_client", "tcp_server", "udp_client", "s
 function validate(snapshot: Snapshot) {
   delete snapshot["conn.sshpass"];
   if (snapshot["conn.kind"] && !admitted.has(snapshot["conn.kind"])) throw new Error("Invalid transport");
+  // 先校验嵌套快照。构造标签会挂载 DOM、注册全局监听并把规则发给引擎，不能到那一步才报错。
+  if (snapshot.msjson) {
+    const rows = JSON.parse(snapshot.msjson);
+    if (!Array.isArray(rows)) throw new Error("Invalid commands");
+    snapshot.msjson = JSON.stringify(rows.map((row) => {
+      if (typeof (row?.content ?? row?.text) !== "string") throw new Error("Invalid command");
+      return { content: row.content ?? row.text, enabled: row.enabled ?? true, hex: row.hex ?? false, delayMs: row.delayMs ?? 1000 };
+    }));
+  }
   if (snapshot.rulesjson) {
     const rules = JSON.parse(snapshot.rulesjson);
-    for (const key of ["filters","colors"]) {
-      const list = rules?.[key] ?? [];
-      if (!Array.isArray(list) || list.some((v) => !v || typeof v !== "object")) throw new Error("Invalid rules");
-    }
     if (!rules || Array.isArray(rules) || typeof rules !== "object") throw new Error("Invalid rules");
+    for (const key of ["filters", "colors"]) {
+      const list = rules[key] ?? [];
+      if (!Array.isArray(list) || list.length > 10000) throw new Error("Invalid rules");
+      for (const rule of list) {
+        if (typeof rule?.pattern !== "string" || typeof rule.enabled !== "boolean" ||
+            !["regex", "string"].includes(rule.mode ?? "regex")) throw new Error("Invalid rule");
+        if (key === "filters" && !["show", "hide"].includes(rule.action)) throw new Error("Invalid filter");
+        if (key === "colors" && (!["match", "line"].includes(rule.target) ||
+            typeof rule.color !== "string" || typeof rule.bold !== "boolean")) throw new Error("Invalid color");
+      }
+    }
+    for (const key of ["master", "builtins", "ansiYield"]) {
+      if (key in rules && typeof rules[key] !== "boolean") throw new Error("Invalid rules");
+    }
   }
 }
 
@@ -136,13 +155,14 @@ export function wireProject(s: SessionApp, restore: (project: Project) => void):
   bar.append(speed, slider, time);
   button(bar, tr("停止", "Stop"), async () => {
     await invoke("replay_stop", { session: s.id });
+    if (!closed) await s.checkConnState();
     hide();
   });
   button(actions, tr("回放抓包文件", "Replay capture"), async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const path = await open({ multiple: false, filters: [{ name: "MAXCOM", extensions: format.value === "binary" ? ["bin","raw"] : ["log","txt"] }] });
     if (!path || closed) return;
-    const p = await invoke<Progress>("replay_open", { session: s.id, path, format: format.value });
+    const p = await s.openReplay(() => invoke<Progress>("replay_open", { session: s.id, path, format: format.value }));
     if (!closed) display(p);
   });
   return () => { closed = true; hide(); };

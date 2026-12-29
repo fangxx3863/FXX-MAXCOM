@@ -102,7 +102,7 @@ export function resetWrites(session: string) {
   writeQueues.get(session)?.reset();
 }
 
-function realApi(session: string): SessionApi {
+function realApi(session: string, readOnly: () => boolean): SessionApi {
   const writes = createCallQueue(() => "未连接"); // 走写通道的调用必须保序；措辞与后端一致
   writeQueues.set(session, writes);
   return {
@@ -118,7 +118,10 @@ function realApi(session: string): SessionApi {
     },
     cancelConnect: () => invoke<boolean>("cancel_connect", { session }),
     connState: () => invoke<ConnState>("conn_state", { session }),
-    send: (payload) => writes.run(() => invoke<number>("send", { session, payload })),
+    // 包括终端按键与协议页的直发。离线期间连排队也不允许，避免跨到后来连接的设备。
+    send: (payload) => readOnly()
+      ? Promise.reject(t("project.readOnly"))
+      : writes.run(() => invoke<number>("send", { session, payload })),
     resizePty: (cols, rows) => writes.run(() => invoke<void>("resize_pty", { session, cols, rows })),
     setLogOptions: (o) => invoke<void>("set_log_options", { session, o }),
     setFilters: (rules) => invoke<void>("set_filters", { session, rules }),
@@ -152,8 +155,8 @@ function realApi(session: string): SessionApi {
 }
 
 /** 每个标签页一个 API 实例（演示模式下按 session 隔离 mock 后端） */
-export function makeApi(session: string): SessionApi {
-  return IS_TAURI ? realApi(session) : getMock(session);
+export function makeApi(session: string, readOnly: () => boolean = () => false): SessionApi {
+  return IS_TAURI ? realApi(session, readOnly) : getMock(session);
 }
 
 /** 标签页关闭时销毁后端会话（断开连接、回收线程）；演示模式为 no-op */

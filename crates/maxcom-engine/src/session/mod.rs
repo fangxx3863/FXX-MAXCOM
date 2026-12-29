@@ -386,6 +386,8 @@ impl SessionManager {
     /// 用户连「断开」都点不动。
     fn with_active<T>(&self, f: impl FnOnce(&Active) -> T) -> Result<T, String> {
         match &*self.active.lock().unwrap() {
+            // 写路径在选中会话时拒绝回放：不能先记入 I/O、投递本地回显，再让 DeadWrite 报错。
+            Some(a) if matches!(a.source, Source::Replay(_)) => Err("离线回放只读".into()),
             Some(a) => Ok(f(a)),
             None => Err(NOT_CONNECTED.into()),
         }

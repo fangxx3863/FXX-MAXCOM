@@ -203,10 +203,12 @@ impl Capture {
         mut boundary: impl FnMut(),
     ) {
         let mut pos = 0;
+        let mut offset = 0;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let mut state = control.0.lock().unwrap();
             if let Some(at) = state.seek.take() {
                 pos = self.frames.partition_point(|f| f.at < at);
+                offset = 0;
                 drop(state);
                 boundary();
                 continue;
@@ -214,18 +216,23 @@ impl Capture {
             let now = state.time();
             if state.playing && self.frames.get(pos).is_some_and(|f| f.at <= now) {
                 let bytes = &self.bytes[self.frames[pos].bytes.clone()];
-                pos += 1;
-                if pos == self.frames.len() {
-                    state.playing = false;
-                    state.position = state.duration as f64;
-                    state.finished = true;
-                }
+                // 长行逐块交给接收流水线，每次都响应暂停和跳转。回调期间不持有控制锁。
+                let end = (offset + 8192).min(bytes.len());
                 drop(state);
-                for part in bytes.chunks(8192) {
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        return;
+                send(&bytes[offset..end]);
+                offset = end;
+                if offset == bytes.len() {
+                    offset = 0;
+                    pos += 1;
+                    if pos == self.frames.len() {
+                        let mut state = control.0.lock().unwrap();
+                        // 发布最后一块期间若已请求 seek，不能再用旧的结束位置覆盖。
+                        if state.seek.is_none() {
+                            state.playing = false;
+                            state.position = state.duration as f64;
+                            state.finished = true;
+                        }
                     }
-                    send(part);
                 }
             } else {
                 let sleep_ms = if state.playing { 2 } else { 25 };
@@ -395,14 +402,17 @@ mod tests {
         assert!(!progress.playing && progress.timed);
         assert_eq!(progress.duration_ms, 60);
         assert!(mgr.start_replay(capture()).is_err());
+        assert_eq!(mgr.conn_state().kind.as_deref(), Some("replay"));
         assert!(mgr
             .send(&SendPayload {
                 text: Some("must not send".to_owned()),
                 hex: None,
                 newline: "none".to_owned(),
-                echo: false
+                echo: true
             })
             .is_err());
+        assert_eq!(mgr.io_since(0, 100).1, 0);
+        assert!(mgr.set_dtr(true).is_err());
         assert!(mgr.replay_control(Action::Speed(4.0)).is_err());
         for speed in [0.5, 1.0, 2.0, 5.0] {
             assert_eq!(
@@ -423,9 +433,44 @@ mod tests {
         wait(|| events.raw.lock().unwrap().len() == 18);
         assert_eq!(*events.raw.lock().unwrap(), b"1,2,3\n4,5,6\n4,5,6\n");
         mgr.stop_replay().unwrap();
+        let log = events.log.lock().unwrap().join("");
+        assert!(!log.contains("must not send") && !log.contains("[TX FAILED]"));
         assert!(!mgr.is_connected());
         assert!(mgr.stop_replay().is_err());
     }
+    #[test]
+    fn seek_interrupts_a_large_frame_and_completion_follows_delivery() {
+        let mut input = b"+0ms        ".to_vec();
+        input.extend(vec![b'a'; 32_768]);
+        input.extend_from_slice(b"\n+1ms        tail\n");
+        let capture = Capture::parse(input, Format::Log).unwrap();
+        let control = Replay::new(&capture);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        control.control(Action::Play).unwrap();
+        let mut sent = 0;
+        let mut boundaries = 0;
+        capture.drive(
+            &control,
+            &stop,
+            |bytes| {
+                assert!(!control.control(Action::Status).unwrap().finished);
+                sent += 1;
+                if sent == 1 {
+                    assert_eq!(bytes.len(), 8192);
+                    control.control(Action::Pause).unwrap();
+                    control.control(Action::Seek(1)).unwrap();
+                    control.control(Action::Play).unwrap();
+                } else {
+                    assert_eq!(bytes, b"tail\n");
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            || boundaries += 1,
+        );
+        assert_eq!((sent, boundaries), (2, 1));
+        assert!(control.control(Action::Status).unwrap().finished);
+    }
+
     #[test]
     fn pause_freezes_long_gap_and_stop_interrupts_it() {
         let mgr = SessionManager::new(Arc::new(Events::default()));

@@ -57,6 +57,22 @@ fn check_commands(text: &str) -> Result<(), String> {
     if rows.len() > 10000 {
         return Err("命令数量超过上限".into());
     }
+    // 与 MultiSend 的行格式一致。早期工程以 text 表示命令，前端恢复时会归一化。
+    for row in rows {
+        if !row
+            .get("content")
+            .or_else(|| row.get("text"))
+            .is_some_and(serde_json::Value::is_string)
+            || ["enabled", "hex"]
+                .iter()
+                .any(|key| row.get(*key).is_some_and(|v| !v.is_boolean()))
+            || row
+                .get("delayMs")
+                .is_some_and(|v| !v.as_u64().is_some_and(|ms| (10..=86_400_000).contains(&ms)))
+        {
+            return Err("发送命令格式错误".into());
+        }
+    }
     Ok(())
 }
 
@@ -200,5 +216,9 @@ mod tests {
         assert!(Project::unpack(&minimal(2)).is_err());
         assert!(Project::unpack(b"bad zip").is_err());
         assert!(check_commands("null").is_err());
+        assert!(check_commands(r#"[{"content":1}]"#).is_err());
+        assert!(check_commands(r#"[{"content":"AT","enabled":"no"}]"#).is_err());
+        assert!(check_commands(r#"[{"content":"AT","delayMs":0}]"#).is_err());
+        assert!(check_commands(r#"[{"content":"AT","delayMs":100,"hex":false}]"#).is_ok());
     }
 }
