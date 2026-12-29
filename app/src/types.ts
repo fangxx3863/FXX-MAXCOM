@@ -4,6 +4,17 @@ export type Parity = "none" | "even" | "odd";
 export type StopBits = "1" | "2";
 export type FlowControl = "none" | "software" | "hardware";
 
+export interface SshForward {
+  local_port: number;
+  remote_port: number;
+}
+
+/** 桌面端显式连接选项，独立于通用 ConnConfig。 */
+export interface SshOptions {
+  sshKey?: { path: string; passphrase?: string };
+  sshForwards: SshForward[];
+}
+
 export type ConnConfig =
   | { type: "serial"; port: string; baud: number; data_bits: number; parity: Parity; stop_bits: StopBits; flow_control: FlowControl }
   | { type: "tcp_client"; host: string; port: number }

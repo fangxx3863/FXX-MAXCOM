@@ -77,6 +77,46 @@
         </div>
         <input id="ssh-user" type="text" data-i18n-placeholder="ssh.user.placeholder" placeholder="用户名" value="" class="hidden" />
         <input id="ssh-pass" type="password" data-i18n-placeholder="ssh.pass.placeholder" placeholder="密码(可选)" value="" class="hidden" />
+        <button id="ssh-key-btn" class="hidden" data-i18n="ssh.credentials" aria-haspopup="dialog">凭据</button>
+        <button id="ssh-map-btn" class="hidden" data-i18n="ssh.map" aria-haspopup="dialog">映射</button>
+        <dialog id="ssh-key-dialog" class="ssh-dialog" aria-label="SSH">
+          <h3 data-i18n="ssh.keyTitle">SSH 登录凭据</h3>
+          <p data-i18n="ssh.keyHint">指定私钥后仅使用该密钥登录。清空路径后恢复密码或默认密钥登录。</p>
+          <label>
+            <span data-i18n="ssh.keyPath">私钥文件</span>
+            <span class="ssh-field">
+              <input id="ssh-key-path" type="text" autocomplete="off" spellcheck="false" />
+              <button id="ssh-key-browse" type="button" data-i18n="flash.browse">浏览…</button>
+            </span>
+          </label>
+          <label><span data-i18n="ssh.passphrase">私钥口令（可选）</span>
+            <input id="ssh-key-passphrase" type="password" autocomplete="off" />
+          </label>
+          <p data-i18n="ssh.keyLifetime">私钥路径和口令仅在本标签页内保留，不写入配置。更改在下次连接时生效。</p>
+          <div id="ssh-key-error" role="alert"></div>
+          <footer>
+            <button id="ssh-key-clear" class="ghost" data-i18n="common.clear">清空</button>
+            <span class="spacer"></span>
+            <button class="ssh-cancel" data-i18n="ssh.cancel">取消</button>
+            <button id="ssh-key-apply" class="primary" data-i18n="common.ok">确定</button>
+          </footer>
+        </dialog>
+        <dialog id="ssh-map-dialog" class="ssh-dialog" aria-label="SSH">
+          <h3 data-i18n="ssh.mapTitle">SSH 端口映射</h3>
+          <p data-i18n="ssh.mapHint">访问本机端口时，通过 SSH 连接远端机器上的对应端口。两端均使用 127.0.0.1。</p>
+          <div class="ssh-ports">
+            <label><span data-i18n="ssh.remotePort">远端端口</span><input id="ssh-remote-port" inputmode="numeric" placeholder="8080" /></label>
+            <label><span data-i18n="ssh.localPort">本地端口</span><input id="ssh-local-port" inputmode="numeric" placeholder="18080" /></label>
+            <button id="ssh-map-add" data-i18n="common.add">添加</button>
+          </div>
+          <div id="ssh-map-rows"></div>
+          <p id="ssh-map-state"></p>
+          <div id="ssh-map-error" role="alert"></div>
+          <footer>
+            <button class="ssh-cancel" data-i18n="ssh.cancel">取消</button>
+            <button id="ssh-map-apply" class="primary" data-i18n="common.apply">应用</button>
+          </footer>
+        </dialog>
         <label class="fld rtt-only hidden"><span data-i18n="rtt.up.label">UP</span><input id="rtt-up" type="number" min="0" value="0" title="RTT up 通道（目标→主机，打印输出）" data-i18n-title="rtt.up.title" /></label>
         <label class="fld rtt-only hidden"><span data-i18n="rtt.down.label">DOWN</span><input id="rtt-down" type="number" min="0" value="0" title="RTT down 通道（主机→目标，发送）" data-i18n-title="rtt.down.title" /></label>
         <input id="rtt-addr" type="text" data-i18n-placeholder="rtt.addr.placeholder" placeholder="RTT地址(可选)" value="" class="rtt-only hidden" title="RTT 控制块地址，按十六进制解析（0x 可省，如 20000000 = 0x20000000）；留空自动扫描" data-i18n-title="rtt.addr.title" />

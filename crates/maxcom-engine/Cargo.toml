@@ -13,7 +13,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 crossbeam-channel = "0.5"
 russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "io-util"] }
 socket2 = "0.6"
 bytes = "1"
 # 捕获文件里的本地时间

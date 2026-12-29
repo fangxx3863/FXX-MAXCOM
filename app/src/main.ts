@@ -24,6 +24,7 @@ import { PlotControls } from "./plotcontrols";
 import type { MockPlot } from "./mockplot";
 import { StatsPage } from "./pages/stats";
 import { FlashPage, type FlashRunConfig } from "./pages/flash";
+import { SshSettings } from "./ssh-settings";
 import { RulesPanel, type RulesSnapshot } from "./pages/rules";
 import { ProtocolPage } from "./pages/protocol";
 import { ToolsPage } from "./pages/tools";
@@ -324,6 +325,7 @@ class SessionApp {
   private findInputTimer: number | null = null;
 
   api: ReturnType<typeof makeApi>;
+  private ssh: SshSettings;
   terminalPage!: TerminalPage;
   logViewPage!: LogViewPage;
   plotPage!: PlotPage;
@@ -380,6 +382,7 @@ class SessionApp {
     applyStaticI18n(this.el);
 
     this.api = makeApi(id);
+    this.ssh = new SshSettings(this.el, this.api);
 
     // 快照派生数据先解析（页面构造时要用）
     let rules0: Partial<RulesSnapshot> = {};
@@ -780,7 +783,11 @@ class SessionApp {
     this.tcpHostDd.el.classList.toggle("hidden", !isNetwork);
     this.q("#tcp-port").classList.toggle("hidden", !isNetwork);
     this.q("#ssh-user").classList.toggle("hidden", !isSsh);
-    this.q("#ssh-pass").classList.toggle("hidden", !isSsh);
+    this.syncSsh();
+  }
+
+  private syncSsh() {
+    this.ssh.sync(this.connKind === "ssh", this.isBusy(), this.connected && this.linkedKind === "ssh");
   }
 
   /** 连接过程进行中（连接中 / 自动重连中）——此时连接按钮显示「取消」 */
@@ -846,6 +853,7 @@ class SessionApp {
     if (turn !== this.linkTurn) return; // 等待期间关了标签页
     const cfg = this.connConfig();
     if (!cfg) return;
+    const ssh = cfg.type === "ssh" ? this.ssh.options() : undefined;
     let backend = this.connected;
     // 立刻把按钮切成「取消 + 转圈」：connect 只是「开始连接」，结果经 state 事件回来
     // （连接失败也走事件 → 顶栏红点 + 错误文案，不再弹模态框打断操作）
@@ -869,7 +877,7 @@ class SessionApp {
     }
     this.setConnPhase("connecting"); // 旧连接的「已断开」可能刚刚到达
     try {
-      await this.api.connect(cfg);
+      await this.api.connect(cfg, ssh);
     } catch (e) {
       // 仅前置错误会同步 reject（参数非法 / 会话已被占用 / 线程创建失败）
       if (turn === this.linkTurn) this.setConnPhase("disconnected", String(e));
@@ -995,7 +1003,7 @@ class SessionApp {
           host,
           port,
           username: this.q<HTMLInputElement>("#ssh-user").value.trim(),
-          password: this.q<HTMLInputElement>("#ssh-pass").value,
+          password: this.ssh.options().sshKey ? undefined : this.q<HTMLInputElement>("#ssh-pass").value,
           cols: this.terminalPage.getCols(),
           rows: this.terminalPage.getRows(),
         };
@@ -1111,6 +1119,7 @@ class SessionApp {
    * 顶栏圆点与标签页圆点共用 connDotState（同一会话颜色永远一致）。
    */
   private renderConnUI() {
+    this.syncSsh();
     const busy = this.isBusy();
     const hasError = !this.connected && this.lastError !== null;
 

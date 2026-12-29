@@ -9,11 +9,14 @@
 //! - `russh` 用纯 Rust 密码学（ring/aws-lc-rs），三平台行为一致，curve25519 / ecdh /
 //!   post-quantum 都支持，能连新旧服务器。
 //!
-//! 认证优先级：显式密码（若提供）→ `~/.ssh` 下常用私钥。
+//! 认证：指定私钥时只用这把密钥。其余连接保留密码或自动查找常用私钥的行为。
 //! 通道就绪后，读端按 50ms 心跳节拍返回 `Ok(0)`（会话引擎判断空闲/存活）。
 
+mod forward;
 use super::pace::{CloseOnDrop, Pacer, POLL, STALL_LIMIT};
 use super::{net, ConnPair, TransportRead, TransportWrite};
+use forward::Forwarders;
+pub use forward::SshForward;
 use russh::client;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
@@ -22,7 +25,7 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
@@ -32,6 +35,58 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const WINDOW_TICK: Duration = Duration::from_millis(5);
 
 const KEY_NAMES: &[&str] = &["id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"];
+
+/// 仅通过 Tauri 连接命令接收。不要为此类型派生 Serialize 或输出口令。
+#[derive(serde::Deserialize, PartialEq)]
+pub struct SshKey {
+    pub path: String,
+    #[serde(default)]
+    pub passphrase: String,
+}
+
+/// 会话的连接、重连和文件传输副本共享最后一次成功应用的端口映射。
+#[derive(Clone, Default)]
+pub struct SshOptions {
+    key: Option<Arc<SshKey>>,
+    forwards: Arc<Mutex<Vec<SshForward>>>,
+}
+
+impl std::fmt::Debug for SshOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshOptions").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for SshOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.forwards() == other.forwards()
+    }
+}
+
+impl SshOptions {
+    pub fn new(key: Option<SshKey>, forwards: Vec<SshForward>) -> Self {
+        Self {
+            key: key.map(Arc::new),
+            forwards: Arc::new(Mutex::new(forwards)),
+        }
+    }
+
+    fn forwards(&self) -> Vec<SshForward> {
+        self.forwards.lock().unwrap().clone()
+    }
+
+    pub(super) fn validate(&self, password: &str) -> io::Result<()> {
+        if let Some(key) = &self.key {
+            if key.path.trim().is_empty() {
+                return Err(io::Error::other("SSH 私钥路径不能为空"));
+            }
+            if !password.is_empty() {
+                return Err(io::Error::other("SSH 密码和指定私钥不能同时使用"));
+            }
+        }
+        forward::validate(&self.forwards())
+    }
+}
 
 /// 主机密钥校验。此处暂接受所有（与既有实现一致）；
 /// 后续可接入 known_hosts 校验。
@@ -64,6 +119,27 @@ pub fn open(
     rows: Option<u16>,
     cancel: &AtomicBool,
 ) -> io::Result<ConnPair> {
+    open_with_options(
+        host,
+        port,
+        username,
+        password,
+        (cols, rows),
+        &SshOptions::default(),
+        cancel,
+    )
+}
+
+pub(super) fn open_with_options(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    (cols, rows): (Option<u16>, Option<u16>),
+    options: &SshOptions,
+    cancel: &AtomicBool,
+) -> io::Result<ConnPair> {
+    options.validate(password)?;
     if username.trim().is_empty() {
         return Err(io::Error::other("SSH 用户名不能为空"));
     }
@@ -82,6 +158,7 @@ pub fn open(
     let rt = Runtime::new()?;
     let user_own = username.to_string();
     let pass_own = password.to_string();
+    let key = options.key.clone();
 
     // 连接 + 认证 + 建通道整体跑在一个多线程 runtime 里；用 block_on 把异步收敛回同步。
     // 注意：`tokio::time::timeout` 必须在进入 runtime 上下文后再构造（否则报 no reactor running）。
@@ -104,7 +181,23 @@ pub fn open(
                 .await
                 .map_err(|e| io::Error::other(format!("SSH 握手失败: {e}")))?;
 
-            if !pass_own.is_empty() {
+            if let Some(key) = key {
+                // 文件读取和加密私钥解锁不占用异步执行线程，外层仍可取消握手。
+                let private = tokio::task::spawn_blocking(move || {
+                    let pass = (!key.passphrase.is_empty()).then_some(key.passphrase.as_str());
+                    load_secret_key(&key.path, pass)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| io::Error::other("SSH 私钥读取失败，请检查文件和口令"))?;
+                if !try_key(&mut session, &user_own, private)
+                    .await
+                    .map_err(io::Error::other)?
+                {
+                    return Err(io::Error::other("SSH 私钥认证失败"));
+                }
+            } else if !pass_own.is_empty() {
                 let res = session
                     .authenticate_password(&user_own, pass_own.as_str())
                     .await
@@ -132,11 +225,13 @@ pub fn open(
                 .await
                 .map_err(|e| io::Error::other(format!("SSH 启动 shell 失败: {e}")))?;
 
-            Ok::<_, io::Error>(channel)
+            let mut forwards = Forwarders::new(session);
+            forwards.replace(&options.forwards()).await?;
+            Ok::<_, io::Error>((channel, forwards))
         })
         .await
     });
-    let channel = match opened {
+    let (channel, forwards) = match opened {
         Ok(c) => c,
         Err(e) => {
             rt.shutdown_background(); // 失败 / 取消要立刻返回，不等残留任务
@@ -159,6 +254,8 @@ pub fn open(
             _open: open,
         }),
         write: Box::new(SshWrite {
+            forwards,
+            rules: options.forwards.clone(),
             tx,
             rt,
             pacer,
@@ -166,6 +263,23 @@ pub fn open(
         }),
         label: format!("SSH {username}@{}", net::display_addr(host, port)),
     })
+}
+
+async fn try_key<H: client::Handler>(
+    session: &mut client::Handle<H>,
+    username: &str,
+    key: russh::keys::PrivateKey,
+) -> Result<bool, russh::Error> {
+    let hash = session
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .and_then(|n| n.flatten());
+    let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+    Ok(session
+        .authenticate_publickey(username, key)
+        .await?
+        .success())
 }
 
 async fn authenticate_with_keys<H: client::Handler>(
@@ -181,31 +295,18 @@ async fn authenticate_with_keys<H: client::Handler>(
                 continue;
             }
             match load_secret_key(&path, None) {
-                Ok(key) => {
-                    let hash = session
-                        .best_supported_rsa_hash()
-                        .await
-                        .ok()
-                        .and_then(|h| h.flatten());
-                    match session
-                        .authenticate_publickey(
-                            username,
-                            PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-                        )
-                        .await
-                    {
-                        Ok(res) if res.success() => return Ok(()),
-                        Ok(_) => last_err = Some(format!("私钥 {name} 被拒绝")),
-                        Err(e) => last_err = Some(format!("私钥 {name} 认证异常: {e}")),
-                    }
-                }
+                Ok(key) => match try_key(session, username, key).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => last_err = Some(format!("私钥 {name} 被拒绝")),
+                    Err(e) => last_err = Some(format!("私钥 {name} 认证异常: {e}")),
+                },
                 Err(e) => last_err = Some(format!("读取私钥 {name} 失败: {e}")),
             }
         }
     }
     let msg = last_err.unwrap_or_else(|| "未找到可用私钥".into());
     Err(io::Error::other(format!(
-        "SSH 认证失败: {msg}（已尝试密码/常用私钥；如需 SSH Agent 或 passphrase 私钥请补充 UI）"
+        "SSH 认证失败: {msg}（可指定私钥并输入口令）"
     )))
 }
 
@@ -290,6 +391,8 @@ impl TransportRead for SshRead {
 type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), russh::Error>> + Send + 'a>>;
 
 struct SshWrite {
+    forwards: Forwarders,
+    rules: Arc<Mutex<Vec<SshForward>>>,
     tx: ChannelWriteHalf<client::Msg>,
     rt: Arc<Runtime>,
     pacer: Pacer,
@@ -336,6 +439,12 @@ impl SshWrite {
 }
 
 impl TransportWrite for SshWrite {
+    fn set_ssh_forwards(&mut self, forwards: Vec<SshForward>) -> io::Result<()> {
+        self.rt.block_on(self.forwards.replace(&forwards))?;
+        *self.rules.lock().unwrap() = forwards;
+        Ok(())
+    }
+
     fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
         self.pacer.set_cancel(cancel);
     }
@@ -358,5 +467,64 @@ impl TransportWrite for SshWrite {
             let send: SendFuture = Box::pin(tx.window_change(cols.into(), rows.into(), 0, 0));
             Some((1, send))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::ConnConfig;
+
+    #[test]
+    fn desktop_options_do_not_roundtrip_through_config() {
+        let mut config: ConnConfig = serde_json::from_value(serde_json::json!({
+            "type":"ssh","host":"localhost","port":22,"username":"test",
+            "options":{"key":{"path":"untrusted"},"forwards":[{"local_port":42,"remote_port":43}]}
+        }))
+        .unwrap();
+        let ConnConfig::Ssh { options, .. } = &mut config else {
+            unreachable!()
+        };
+        assert!(options.key.is_none() && options.forwards().is_empty());
+        *options = SshOptions::new(
+            Some(SshKey {
+                path: "test-path".into(),
+                passphrase: "test-sequence".into(),
+            }),
+            vec![],
+        );
+        assert!(options.validate("password").is_err());
+        assert!(config.validate().is_ok());
+        let json = serde_json::to_value(&config).unwrap();
+        assert!(json.get("options").is_none());
+        for rendered in [format!("{config:?}"), json.to_string()] {
+            assert!(!rendered.contains("test-sequence") && !rendered.contains("test-path"));
+        }
+    }
+
+    #[test]
+    fn invalid_ports_and_duplicate_listeners_are_rejected() {
+        let rule = SshForward {
+            local_port: 8080,
+            remote_port: 80,
+        };
+        assert!(forward::validate(&[
+            rule,
+            SshForward {
+                remote_port: 81,
+                ..rule
+            }
+        ])
+        .is_err());
+        assert!(forward::validate(&[SshForward {
+            local_port: 0,
+            ..rule
+        }])
+        .is_err());
+        assert!(forward::validate(&[SshForward {
+            remote_port: 0,
+            ..rule
+        }])
+        .is_err());
     }
 }

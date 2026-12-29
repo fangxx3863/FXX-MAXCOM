@@ -1,5 +1,6 @@
 // 回归（真实浏览器 + 假后端）：断开还没做完就又点连接时，界面最终与引擎一致；填错的波特率不拿别的值代替。
 import { startApp, check, sleep, cur } from "./app-harness.mjs";
+import { testSshSettings } from "./ssh-settings-test.mjs";
 
 const app = await startApp("连接先后回归");
 const page = await app.open({ tauri: { delay: { connect: 3, disconnect: 60, open: 15 } } });
@@ -164,4 +165,5 @@ await log.evaluate(() => {
 check("晚到的旧查询不能覆盖更新的状态事件", await log.evaluate(isUp) && (await log.textContent("#conn-label")).includes("COM21"));
 await log.context().close();
 
+await testSshSettings(app);
 await app.finish();

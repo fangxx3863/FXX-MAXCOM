@@ -19,6 +19,7 @@ type Listener<T> = (payload: T) => void;
 export interface MockApi {
   listPorts(): Promise<PortInfo[]>;
   connect(config: ConnConfig): Promise<void>;
+  setSshForwards(): Promise<void>;
   disconnect(): Promise<void>;
   cancelConnect(): Promise<boolean>;
   connState(): Promise<ConnState>;
@@ -161,6 +162,7 @@ class MockBackend implements MockApi {
   /** 演示模式的连接耗时：真实设备握手也需要时间，这里保留过程以便观察/取消 */
   static readonly CONNECT_MS = 350;
 
+  async setSshForwards() {} // 演示模式不创建监听端口
   async connect(config: ConnConfig) {
     if (this.connected || this.connecting) throw t("mock.busy");
     this.connecting = true;
