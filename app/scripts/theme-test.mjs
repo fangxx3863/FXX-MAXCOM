@@ -37,7 +37,9 @@ for (const [, sel, body] of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
 }
 const src = readFileSync("src/theme.ts", "utf8");
 const defs = [...src.matchAll(/\{ id: "([\w-]+)", group: "(\w+)", name: "([\w.]+)" \}/g)].map((m) => ({ id: m[1], group: m[2], name: m[3] }));
-const i18n = readFileSync("src/i18n.ts", "utf8");
+const i18n = existsSync("src/locales/zh.ts")
+  ? ["zh", "en"].map((lang) => readFileSync(`src/locales/${lang}.ts`, "utf8")).join("\n")
+  : readFileSync("src/i18n.ts", "utf8");
 
 for (const [id, want] of Object.entries(ORIGINAL)) {
   const got = VARS.map((v) => theme[id]?.[v]).join(" ");

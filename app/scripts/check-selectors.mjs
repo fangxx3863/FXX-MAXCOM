@@ -1,11 +1,17 @@
 // 静态交叉检查：TS 引用的 #id 必须存在于 index.html（或由 TS 动态创建的白名单）。
 // 背景：replaceWith 消费容器后旧 id 消失，运行时 null.classList 崩掉整个模块（已踩坑）。
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 const html = readFileSync("index.html", "utf8");
 const htmlIds = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
 
 const files = ["src/main.ts", "src/pages/rules.ts", "src/pages/flash.ts", "src/pages/plot.ts", "src/plotcontrols.ts"];
+// main.ts 的控制器迁出后仍须检查其中的选择器。
+if (existsSync("src/app")) {
+  for (const name of readdirSync("src/app")) {
+    if (name.endsWith(".ts")) files.push(`src/app/${name}`);
+  }
+}
 const refs = new Set();
 for (const f of files) {
   const src = readFileSync(f, "utf8");
