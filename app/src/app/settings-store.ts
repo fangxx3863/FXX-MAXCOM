@@ -82,6 +82,10 @@ function loadSettings(): AppSettings {
     st.logSize = within(st.logSize, 9, 28, DEFAULT_SETTINGS.logSize);
     st.termSize = within(st.termSize, 8, 32, DEFAULT_SETTINGS.termSize);
     st.logPageRows = within(st.logPageRows, 50, 5000, DEFAULT_SETTINGS.logPageRows);
+    const rawScale = Number(st.uiScale);
+    st.uiScale = Number.isFinite(rawScale) && rawScale > 0
+      ? Math.min(300, Math.max(50, rawScale))
+      : DEFAULT_SETTINGS.uiScale;
     return st;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -113,8 +117,41 @@ export function createSettingsStore(sessions: ReadonlyMap<string, SettingsTarget
     for (const s of sessions.values()) s.settingsPanel.applyMcpStatus(info);
   }
 
+  /** 最近一次下发给原生 WebView 的缩放系数（避免启动时重复调用 setZoom IPC） */
+  let appliedZoom: number | null = null;
+  let zoomReady: Promise<void> = Promise.resolve();
+
+  /** 应用界面整体缩放（DPI）：桌面端走原生 WebView setZoom，浏览器端走 CSS zoom */
+  function applyZoom(): Promise<void> {
+    const rootStyle = document.documentElement.style;
+    const scaleFactor = (currentSettings.uiScale || 100) / 100;
+    if (IS_TAURI) {
+      rootStyle.removeProperty("zoom");
+      if (appliedZoom === scaleFactor) return zoomReady;
+      appliedZoom = scaleFactor;
+      const task = import("@tauri-apps/api/webview")
+        .then(({ getCurrentWebview }) => getCurrentWebview().setZoom(scaleFactor))
+        .catch((e) => {
+          appliedZoom = null;
+          console.error("setZoom failed:", e);
+        });
+      zoomReady = task;
+      return task;
+    }
+    appliedZoom = scaleFactor;
+    const was = rootStyle.getPropertyValue("zoom") || "1";
+    rootStyle.setProperty("zoom", String(scaleFactor));
+    // 桌面版缩放时 WebView 会报 resize，这里补上：开着的弹层据此重新摆放
+    if (was !== String(scaleFactor)) window.dispatchEvent(new Event("resize"));
+    zoomReady = Promise.resolve();
+    return zoomReady;
+  }
+
   function initialize() {
     applyTheme(currentSettings.theme);
+    // 尽早发起界面缩放，让桌面端 setZoom 与 restoreTabs() 并行完成；
+    // 默认 100% 时 WebView 初始就是 1.0，不阻塞启动页淡出。
+    if (!IS_TAURI || currentSettings.uiScale !== 100) void applyZoom();
 
     // 跟随系统时监听系统深浅色变化（终端配色也要一起换）
     onSystemThemeChange(() => {
@@ -130,18 +167,7 @@ export function createSettingsStore(sessions: ReadonlyMap<string, SettingsTarget
     // 界面整体缩放（DPI）：优先使用 Tauri 2 原生 WebView setZoom
     // 原生缩放由浏览器引擎处理视口缩放与 DPI，不影响 CSS 像素到视口坐标的映射，
     // 彻底避免 CSS zoom 导致鼠标事件坐标与 DOM getBoundingClientRect 错位（如 uPlot 十字线偏移、xterm 文本选中偏离等）
-    const scaleFactor = (currentSettings.uiScale || 100) / 100;
-    if (IS_TAURI) {
-      void import("@tauri-apps/api/webview")
-        .then(({ getCurrentWebview }) => getCurrentWebview().setZoom(scaleFactor))
-        .catch((e) => console.error("setZoom failed:", e));
-      rootStyle.removeProperty("zoom");
-    } else {
-      const was = rootStyle.getPropertyValue("zoom") || "1";
-      rootStyle.setProperty("zoom", String(scaleFactor));
-      // 桌面版缩放时 WebView 会报 resize，这里补上：开着的弹层据此重新摆放
-      if (was !== String(scaleFactor)) window.dispatchEvent(new Event("resize"));
-    }
+    void applyZoom();
     applyTheme(currentSettings.theme);
     const termTheme = terminalTheme();
     for (const s of sessions.values()) s.applySettings(currentSettings, termTheme);
@@ -199,6 +225,7 @@ export function createSettingsStore(sessions: ReadonlyMap<string, SettingsTarget
   return {
     get current() { return currentSettings; },
     get mcp() { return lastMcpStatus; },
+    get zoomReady() { return zoomReady; },
     initialize,
     syncMcp,
     applyMcpStatusToAll,
