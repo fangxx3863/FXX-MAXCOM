@@ -3,6 +3,7 @@
 //! 此前格式/通道名/存储各自加锁，热切换格式的瞬间旧解析器的数据会写进新存储。
 //! 这里把「字节 → 事件 → 存储 → 视图」收成一个纯逻辑对象，引擎只负责加锁转发。
 
+use super::analysis::{self, Analyzer};
 use super::format::{AsciiSplit, DataFormat};
 use super::parser::{make_parser, FrameParser};
 use super::store::{plan_view, ChannelMetrics, PackageStore, StreamStore};
@@ -145,6 +146,7 @@ pub struct CsvTable {
 }
 
 pub struct PlotBuffer {
+    analysis: Option<Analyzer>,
     format: Option<DataFormat>,
     parser: Option<Box<dyn FrameParser>>,
     config_error: Option<String>,
@@ -173,6 +175,7 @@ const JOIN_GAP: Duration = Duration::from_millis(50);
 impl Default for PlotBuffer {
     fn default() -> Self {
         Self {
+            analysis: None,
             format: None,
             parser: None,
             config_error: None,
@@ -265,6 +268,7 @@ impl PlotBuffer {
     /// `midstream`：设备不等人连上就在发（串口、RTT…），首行可能是残行；
     /// 网络连接从对端的第一个字节开始，首行可信。
     pub fn on_link_up(&mut self, midstream: bool) {
+        self.reset_stream_analysis();
         if let Some(p) = &mut self.parser {
             p.resync();
         }
@@ -275,6 +279,7 @@ impl PlotBuffer {
 
     /// 来不及解析，此处跳过了 `n` 字节：丢掉半行 / 半帧重新对齐，曲线在此断开
     pub fn skip_gap(&mut self, n: u64) {
+        self.reset_stream_analysis();
         self.skipped += n;
         self.live.rev += 1;
         self.mid_line = true;
@@ -293,6 +298,9 @@ impl PlotBuffer {
 
     /// 按格式声明的通道数重建空存储；0（自动）先占 1 通道
     fn rebuild(&mut self) {
+        if let Some(a) = &mut self.analysis {
+            a.reset_stream(false);
+        }
         let n = self
             .format
             .as_ref()
@@ -349,9 +357,17 @@ impl PlotBuffer {
                 // 列结构变窄 = 换了另一种日志，旧列已对不上
                 if std::mem::take(&mut self.relayout) || row.len() < s.channel_count() {
                     *s = StreamStore::new(row.len(), self.capacity);
+                    if let Some(a) = &mut self.analysis {
+                        a.reset_stream(false);
+                    }
                     self.live.epoch += 1;
                 }
                 s.push_frame(&row);
+                if let Some(a) = &mut self.analysis {
+                    if !a.config.external {
+                        a.feed(&row, false);
+                    }
+                }
             }
             (Data::Package(p), PlotEvent::Package { channel, data }) => {
                 self.received += 1;
@@ -451,6 +467,55 @@ impl PlotBuffer {
             dto.series.push(series);
         }
         dto
+    }
+
+    fn reset_stream_analysis(&mut self) {
+        if let Some(a) = &mut self.analysis {
+            a.reset_stream(true);
+        }
+    }
+
+    /// None 关闭分析。逐点采样在 feed 时触发，即使轮询之间整段数据已被覆盖也不会丢掉单次捕获。
+    pub fn analysis_samples(
+        &mut self,
+        query: Option<analysis::Query>,
+    ) -> Result<Option<analysis::Samples>, &'static str> {
+        let Some(q) = query else {
+            self.analysis = None;
+            return Ok(None);
+        };
+        if q.rows.len() > 8192 || q.rows.iter().any(|r| r.len() > 64) {
+            return Err("length");
+        }
+        if !q.config.external && matches!(self.live.data, Data::Package(_)) {
+            return Err("package");
+        }
+        if !q.config.external && q.held {
+            let Data::Stream(s) = &self.wave(true).data else {
+                return Err("package");
+            };
+            let mut a = Analyzer::new(q.config)?;
+            a.seed(s);
+            return Ok(Some(a.snapshot(q.fft)));
+        }
+        if self.analysis.as_ref().is_none_or(|a| a.config != q.config) {
+            self.analysis = None;
+            let mut a = Analyzer::new(q.config)?;
+            if !a.config.external {
+                let Data::Stream(s) = &self.live.data else {
+                    return Err("package");
+                };
+                a.seed(s);
+            }
+            self.analysis = Some(a);
+        }
+        let a = self.analysis.as_mut().unwrap();
+        if a.config.external {
+            for (i, row) in q.rows.iter().enumerate() {
+                a.feed(row, i < q.seed);
+            }
+        }
+        Ok(Some(a.snapshot(q.fft)))
     }
 
     pub fn csv(&self, q: &PlotCsvQuery) -> CsvTable {
@@ -894,5 +959,110 @@ mod tests {
         let ys: Vec<String> = v.series[0].iter().map(|y| y.to_string()).collect();
         // 刚接通的首行可能是残行，不画
         assert_eq!(ys, ["2", "3", "4", "NaN", "7", "8"]);
+    }
+
+    fn analysis_query() -> analysis::Query {
+        serde_json::from_value(serde_json::json!({
+            "config":{
+                "length":16,"x":0,"y":1,"external":false,"formula":"ch1*2+ch2",
+                "trigger":{"mode":"single","edge":"rising","level":0.,"channel":0,"pre":4,"arm":0}
+            },
+            "held":false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn analysis_fires_between_polls_and_holds_raw_xy_and_math_after_rollover() {
+        let mut b = PlotBuffer::default();
+        b.set_format(binary(2));
+        b.set_capacity(100);
+        let q = analysis_query();
+        let run = |b: &mut PlotBuffer, q| {
+            b.analysis_samples(Some(q))
+                .unwrap()
+                .unwrap()
+                .analyze()
+                .unwrap()
+        };
+        b.feed(&f32s(&[-4., 1., -3., 2., -2., 3., -1., 4.]));
+        assert_eq!(run(&mut b, q).status, analysis::Status::Waiting);
+        let bytes = f32s(&(0..300).flat_map(|i| [i as f32, 10.]).collect::<Vec<_>>());
+        b.feed(&bytes);
+        let got = run(&mut b, analysis_query());
+        assert_eq!(got.status, analysis::Status::Latched);
+        assert_eq!(got.trigger, Some(4));
+        assert_eq!(got.series[0][0], -4.);
+        assert_eq!(got.series[1][4], 10.);
+        assert_eq!(got.series[2][15], 32.);
+        let mut rearm = analysis_query();
+        rearm.config.trigger.arm = 2;
+        assert_eq!(run(&mut b, rearm).status, analysis::Status::Waiting);
+        assert!(b.analysis_samples(None).unwrap().is_none());
+        assert_eq!(b.view(&all()).head, 304);
+    }
+
+    #[test]
+    fn analysis_stays_armed_during_initial_connect_and_latched_across_reconnect() {
+        let mut b = PlotBuffer::default();
+        b.set_format(binary(2));
+        b.analysis_samples(Some(analysis_query())).unwrap();
+        b.on_link_up(false);
+        let row = (-4..16).flat_map(|i| [i as f32, 1.]).collect::<Vec<_>>();
+        b.feed(&f32s(&row));
+        b.on_link_up(false);
+        let shot = b
+            .analysis_samples(Some(analysis_query()))
+            .unwrap()
+            .unwrap()
+            .analyze()
+            .unwrap();
+        assert_eq!(shot.status, analysis::Status::Latched);
+        assert_eq!(shot.series[0][4], 0.);
+        b.clear();
+        let cleared = b
+            .analysis_samples(Some(analysis_query()))
+            .unwrap()
+            .unwrap()
+            .analyze()
+            .unwrap();
+        assert_eq!(cleared.status, analysis::Status::Waiting);
+    }
+
+    #[test]
+    fn analysis_raw_fft_and_protocol_source_do_not_mutate_stream() {
+        let mut b = PlotBuffer::default();
+        b.set_format(binary(2));
+        let row = (0..128)
+            .flat_map(|i| [(std::f32::consts::TAU * 5. * i as f32 / 128.).sin(), 1.])
+            .collect::<Vec<_>>();
+        b.feed(&f32s(&row));
+        let mut q = analysis_query();
+        q.config.length = 128;
+        q.config.trigger.mode = analysis::Mode::Off;
+        q.fft = Some(analysis::Fft {
+            window: analysis::Window::Hann,
+            db: false,
+            rate: 1280.,
+        });
+        let got = b
+            .analysis_samples(Some(q))
+            .unwrap()
+            .unwrap()
+            .analyze()
+            .unwrap();
+        assert_eq!(got.peak.unwrap().frequency, 50.);
+        let mut q = analysis_query();
+        q.config.trigger.mode = analysis::Mode::Off;
+        q.config.external = true;
+        q.rows = vec![vec![2., 3.], vec![4., 7.]];
+        let got = b
+            .analysis_samples(Some(q))
+            .unwrap()
+            .unwrap()
+            .analyze()
+            .unwrap();
+        assert_eq!(got.series[2], vec![7., 15.]);
+        assert_eq!(b.view(&all()).head, 128);
     }
 }

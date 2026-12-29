@@ -185,3 +185,31 @@
   display: flex; justify-content: space-between; font-size: 10px;
   color: var(--fg-dim); font-variant-numeric: tabular-nums;
 }
+
+/* 分析工具栏可换行。端侧采样窗口有独立的纵横轴，原图的显示状态仍保留。 */
+.analysis-bar, .analysis-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px;
+  background: var(--bg2); border-bottom: 1px solid var(--border); color: var(--fg-dim);
+}
+.analysis-bar { flex-shrink: 0; }
+.analysis-bar label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; max-width: 100%; }
+.analysis-bar input:not([type="checkbox"]), .analysis-bar select {
+  color: var(--fg); background: var(--bg3); border: 1px solid var(--border); border-radius: 4px;
+  padding: 3px 5px; font: inherit; max-width: 155px; min-width: 0;
+}
+.analysis-bar input[type="number"] { width: 80px; }
+.analysis-bar select { appearance: auto; cursor: pointer; }
+.plot-analyzing #plot-controls > .ctl, .plot-analyzing #plot-fit, .plot-analyzing #plot-side-btn,
+.plot-analyzing #plot-measure-btn { display: none; }
+.analysis-bar input[data-analysis="formula"] { width: 190px; max-width: 100%; font-family: Consolas, monospace; }
+.analysis-bar .hidden, .analysis-panel { display: none; }
+#page-plot.plot-analyzing #plot-main, #page-plot.plot-analyzing #plot-measure { display: none; }
+.plot-analyzing .analysis-panel {
+  display: flex; flex-direction: column; flex: 1 0 0; min-height: 180px; margin: 8px; overflow: hidden;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 6px;
+}
+.analysis-header { justify-content: space-between; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.analysis-legend { color: var(--accent-text); white-space: nowrap; max-width: 100%; text-overflow: ellipsis; overflow: hidden; }
+.analysis-status { color: var(--fg); }
+.analysis-canvas { flex: 1; position: relative; }
+.analysis-canvas canvas { position: absolute; inset: 0; width: 100%; height: 100%; }

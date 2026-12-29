@@ -449,6 +449,15 @@ pub async fn plot_view(
     plot_job(session, state, move |m| m.plot_view(&query)).await
 }
 
+#[tauri::command]
+pub async fn plot_analysis(
+    session: String,
+    query: Option<maxcom_core::plot::analysis::Query>,
+    state: State<'_, AppState>,
+) -> Result<Option<maxcom_core::plot::analysis::Analysis>, String> {
+    plot_job(session, state, move |m| m.plot_analysis(query)).await?
+}
+
 /// 冻结 / 解冻波形（后台继续采集）
 #[tauri::command]
 pub async fn plot_hold(

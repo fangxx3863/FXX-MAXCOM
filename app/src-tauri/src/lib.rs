@@ -104,6 +104,7 @@ pub fn run() {
             commands::set_plot_buffer,
             commands::plot_snapshot,
             commands::plot_view,
+            commands::plot_analysis,
             commands::plot_hold,
             commands::plot_clear,
             commands::plot_skip_byte,
