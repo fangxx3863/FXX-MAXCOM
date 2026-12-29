@@ -2,6 +2,7 @@
 //! 业务逻辑全部在 maxcom-core / maxcom-engine；本 crate 只做参数搬运与事件发射。
 //! 多会话：每个标签页一个 SessionManager（见 commands::AppState），事件按 session 标签路由。
 
+mod automation;
 pub mod commands;
 pub mod events;
 
@@ -21,6 +22,7 @@ pub fn run() {
         .setup(|app| {
             let state = commands::AppState::new(app.handle().clone());
             app.manage(state.clone());
+            app.manage(automation::Runs::default());
             // 上次崩溃或被强行结束时留下的捕获文件，可能有几百 MB
             std::thread::spawn(maxcom_engine::session::remove_stale_captures);
 
@@ -98,6 +100,8 @@ pub fn run() {
             commands::set_filters,
             commands::set_color_rules,
             commands::check_patterns,
+            automation::automation_run,
+            automation::automation_control,
             commands::clear_log,
             commands::get_stats,
             commands::set_plot_format,

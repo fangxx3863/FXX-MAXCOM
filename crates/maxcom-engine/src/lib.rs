@@ -12,6 +12,7 @@
 //!
 //! 传输可注入（`LoopbackTransport` / TCP 回环）做集成测试，不依赖真实硬件。
 
+pub mod automation;
 pub mod logcapture;
 mod logpipe;
 pub mod outbox;

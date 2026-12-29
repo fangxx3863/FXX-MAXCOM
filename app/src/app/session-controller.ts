@@ -45,6 +45,7 @@ import { FlashPage, type FlashRunConfig } from "../pages/flash";
 import { SshSettings } from "../ssh-settings";
 import { RulesPanel, type RulesSnapshot } from "../pages/rules";
 import { ProtocolPage } from "../pages/protocol";
+import { AutomationPage } from "../pages/automation";
 import { ToolsPage } from "../pages/tools";
 import { captureStem, downloadTextFile, resolveLogFmt } from "../capture";
 import { MultiSend } from "./multi-send";
@@ -55,8 +56,8 @@ import {
   setBtnLabel, shortPortName, usbDeviceLabel, type DotState,
 } from "./labels";
 
-type PageId = "terminal" | "logview" | "plot" | "stats" | "flash" | "protocol" | "tools" | "settings";
-const PAGES: readonly PageId[] = ["terminal", "logview", "plot", "stats", "flash", "protocol", "tools", "settings"];
+type PageId = "terminal" | "logview" | "plot" | "stats" | "flash" | "protocol" | "automation" | "tools" | "settings";
+const PAGES: readonly PageId[] = ["terminal", "logview", "plot", "stats", "flash", "protocol", "automation", "tools", "settings"];
 
 const BAUD_PRESETS = [
   "1200", "2400", "4800", "9600", "14400", "19200", "28800", "38400", "57600",
@@ -148,6 +149,7 @@ export class SessionApp {
   rulesPanel!: RulesPanel;
   protocolPage!: ProtocolPage;
   toolsPage!: ToolsPage;
+  private automation!: AutomationPage;
 
   connTypeDd!: DropdownHandle;
   portDd!: DropdownHandle;
@@ -942,6 +944,7 @@ export class SessionApp {
     if (!queried && s.phase === "connecting") this.waitForFreshLog = false;
     const kindChanged = this.linkedKind !== s.kind;
     this.linkedKind = s.connected ? s.kind : undefined;
+    if (!s.connected || s.label?.startsWith("Offline replay") || (s.kind === "tcp_server" && s.tcp_peer !== this.tcpPeer)) this.automation.stop();
     this.connected = s.connected;
     this.changePeer(this.linkedKind === "tcp_server" ? s.tcp_peer : undefined);
     this.phase = phaseOf(s);
@@ -997,7 +1000,7 @@ export class SessionApp {
       this.connected = false;
       this.lastError = error;
     }
-    if (!this.connected) this.changePeer();
+    if (!this.connected) { this.automation.stop(); this.changePeer(); }
     if (error !== null) this.lastError = error;
     this.renderConnUI();
     this.host.renderTabs();
@@ -1123,6 +1126,8 @@ export class SessionApp {
     this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected && !this.serverWithoutPeer);
     // 工具页：纯前端计算器目录，不依赖连接
     this.toolsPage = new ToolsPage(this.q("#page-tools"));
+    this.automation = new AutomationPage(this.q("#page-automation"), this.id,
+      () => this.connected && !this.serverWithoutPeer && !this.stateLabel?.startsWith("Offline replay"));
 
     // 控制条悬停时垂直滚轮 → 左右滚动（窄 tile 下控制条横滚更顺手）
     this.wireControlScrollHijack();
@@ -1812,6 +1817,7 @@ export class SessionApp {
 
   /** 销毁：停定时器 + 摘 DOM；后端会话由 closeSession 回收 */
   destroy() {
+    this.automation.destroy();
     this.sender.destroy();
     for (const h of [this.hintTimer, this.quickFilterTimer, this.findInputTimer]) if (h !== null) window.clearTimeout(h);
     this.linkTurn++; // 还在排队的连接作罢
