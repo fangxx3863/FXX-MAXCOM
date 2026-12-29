@@ -29,6 +29,11 @@ const PHRASES: [string | RegExp, string][] = [
   [/串口未选择/g, "No serial port selected"],
   [/非法波特率/g, "Invalid baud rate"],
   [/主机为空/g, "Host is empty"],
+  [/TCP 监听地址必须是 IP 地址/g, "Enter a local IP address to listen on"],
+  [/TCP 无法监听/g, "TCP cannot listen on"],
+  [/TCP 服务端正在等待客户端/g, "Waiting for a TCP client"],
+  [/TCP 客户端已切换，发送已取消/g, "TCP client changed. Send cancelled"],
+  [/TCP 服务端不支持 MODEM 传输/g, "MODEM transfers are unavailable in TCP server mode"],
   [/非法端口/g, "Invalid port"],
   [/(USB|HID) (VID|PID) 无效（未选择设备）/g, "Invalid $1 $2 (no device selected)"],
   // 烧录：独占探针、分扇区擦除

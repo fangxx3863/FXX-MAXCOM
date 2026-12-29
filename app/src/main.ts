@@ -3,7 +3,7 @@
 // 标签栏/持久化/事件路由由模块级 TabManager 承担。
 import "./styles.css";
 import { t, getLang, persistLang, applyStaticI18n, type Lang } from "./i18n";
-import { type SessionOptionsDto, IS_TAURI, IS_MOBILE, makeApi, closeSession, transferRunning, setActiveSession, onRaw, onEntries, onState, onOptions, pickSavePath, listProbes, listChips, listUsbDevices, listHidDevices, saveTextFile, openPopupWindow, terminalPopupOpen, mcpStatus, mcpSetEnabled, mcpSetPort } from "./api";
+import { type SessionOptionsDto, IS_TAURI, IS_MOBILE, makeApi, resetWrites, closeSession, transferRunning, setActiveSession, onRaw, onEntries, onState, onOptions, pickSavePath, listProbes, listChips, listUsbDevices, listHidDevices, saveTextFile, openPopupWindow, terminalPopupOpen, mcpStatus, mcpSetEnabled, mcpSetPort } from "./api";
 import { defaultPort, formatRttAddress, isUserPort, parsePort, parseHexAddress, portAfterKindSwitch, hidConfig, hidDeviceKey, matchDeviceKey, parseBaud, parseDeviceKey, usbDeviceKey } from "./connform";
 import type { ConnConfig, ConnKind, ConnPhase, ConnState, HidDeviceInfo, McpStatus, PlotSnapshotDto, PortInfo, StatsSnapshot, UsbDeviceInfo } from "./types";
 import { DEFAULT_NUM_FMT, NUM_FMT_LIMITS, clampDigits, formatNumber, isNumFmtMode, normalizeNumFmt, type NumFmt, type NumFmtDigits, type NumFmtMode } from "./numfmt";
@@ -260,7 +260,7 @@ function hidDeviceLabel(d: HidDeviceInfo): string {
 }
 
 /** 指示灯样式 */
-type DotState = "on" | "off" | "busy" | "err";
+type DotState = "listening" | "on" | "off" | "busy" | "err";
 
 /**
  * 连接状态 → 指示灯样式。顶栏圆点与标签页圆点共用本函数，
@@ -306,6 +306,9 @@ class SessionApp {
   lastError: string | null = null;
   /** 链路正常但需要用户知道的状况 */
   linkNotice = "";
+  private tcpPeer?: string;
+  private peerEpoch = 0;
+  private sendingFile = false;
 
   currentPage: PageId = "logview";
 
@@ -446,6 +449,7 @@ class SessionApp {
       items: [
         { value: "serial", label: t("conn.serial") },
         { value: "tcp_client", label: t("conn.tcp") },
+        { value: "tcp_server", label: t("conn.tcpServer") },
         { value: "udp_client", label: t("conn.udp") },
         { value: "ssh", label: t("conn.ssh") },
         { value: "telnet", label: t("conn.telnet") },
@@ -584,6 +588,10 @@ class SessionApp {
       width: 150,
     });
     this.q("#tcp-host-dd").replaceWith(this.tcpHostDd.el);
+    const choices = this.q("#tcp-bind-field datalist");
+    choices.id = "tcp-addresses-" + this.seqNo;
+    this.q("#tcp-bind").setAttribute("list", choices.id);
+    this.q("#tcp-bind").addEventListener("change", () => saveTabs());
 
     this.q<HTMLInputElement>("#tcp-port").addEventListener("input", (e) => {
       const el = e.target as HTMLInputElement;
@@ -784,9 +792,12 @@ class SessionApp {
     this.q("#refresh-ports").classList.toggle("hidden", !isSerial);
     this.baudDd.el.classList.toggle("hidden", !isSerial);
     this.tcpHostDd.el.classList.toggle("hidden", !isNetwork);
-    this.q("#tcp-port").classList.toggle("hidden", !isNetwork);
+    const server = this.connKind === "tcp_server";
+    this.q("#tcp-port").classList.toggle("hidden", !isNetwork && !server);
+    this.q("#tcp-bind-field").classList.toggle("hidden", !server);
+    this.q("#auto-reconnect").closest("label")!.classList.toggle("hidden", server);
     this.q("#ssh-user").classList.toggle("hidden", !isSsh);
-    this.syncSsh();
+    this.renderConnUI();
   }
 
   private syncSsh() {
@@ -909,7 +920,7 @@ class SessionApp {
       if (st.connected !== this.connected || phaseOf(st) !== this.phase ||
           (st.attempt ?? 0) !== this.reconnectAttempt || (st.error ?? null) !== this.lastError ||
           (st.label && displayLabel(st.label) !== this.stateLabel) ||
-          (st.connected && ((st.notice ?? "") !== this.linkNotice || (st.kind && st.kind !== this.linkedKind)))) {
+          (st.connected && (st.tcp_peer !== this.tcpPeer || (st.notice ?? "") !== this.linkNotice || (st.kind && st.kind !== this.linkedKind)))) {
         this.applyConnState(st, true);
       }
       return;
@@ -1000,6 +1011,12 @@ class SessionApp {
         return null;
       }
       const port = parsed.value;
+      if (this.connKind === "tcp_server") {
+        // 监听地址独立于客户端的远端历史，切换模式时不能用远端主机名绑定本机。
+        const bind = this.q<HTMLInputElement>("#tcp-bind");
+        bind.value = bind.value.trim() || "127.0.0.1";
+        return { type: "tcp_server", host: bind.value, port };
+      }
       if (this.connKind === "ssh") {
         cfg = {
           type: "ssh",
@@ -1045,7 +1062,39 @@ class SessionApp {
 
   /** 界面上显示的连接标签；stateLabel 保持引擎原文（捕获文件名取自它） */
   get connText(): string {
-    return labelText(this.stateLabel ?? "");
+    const label = labelText(this.stateLabel ?? "");
+    if (!this.connected || this.linkedKind !== "tcp_server") return label;
+    const peer = this.tcpPeer ? t("tcp.peer", { peer: this.tcpPeer }) : t("tcp.wait");
+    return peer + " · " + label.replace("TCP Server", t("conn.tcpServer"));
+  }
+
+  get serverAddress(): string {
+    const ip = this.q<HTMLInputElement>("#tcp-bind").value.trim() || "127.0.0.1";
+    const host = ip.includes(":") && !ip.startsWith("[") ? "[" + ip + "]" : ip;
+    return host + ":" + (this.q<HTMLInputElement>("#tcp-port").value || defaultPort("tcp_server"));
+  }
+
+  private get serverWithoutPeer(): boolean {
+    return (this.connected ? this.linkedKind : this.connKind) === "tcp_server" && !this.tcpPeer;
+  }
+
+  get dotState(): DotState {
+    if (this.connected && this.serverWithoutPeer) return "listening";
+    return connDotState(this.connected, this.phase, this.lastError !== null);
+  }
+
+  /** 切换客户端不会关闭监听会话，发送队列、定时器和分块文件仍须在这里分界。 */
+  private changePeer(next?: string) {
+    if (this.tcpPeer === next) return;
+    this.tcpPeer = next;
+    this.peerEpoch++;
+    resetWrites(this.id);
+    this.q<HTMLInputElement>("#timer-send").checked = false;
+    this.applyTimer();
+    this.q<HTMLInputElement>("#ms-loop").checked = false;
+    this.msLoopRun++;
+    this.q("#ms-status").textContent = "";
+    this.terminalPage.clear();
   }
 
   /** 连接状态事件（引擎推送，经全局路由进入） */
@@ -1060,6 +1109,7 @@ class SessionApp {
     const kindChanged = this.linkedKind !== s.kind;
     this.linkedKind = s.connected ? s.kind : undefined;
     this.connected = s.connected;
+    this.changePeer(this.linkedKind === "tcp_server" ? s.tcp_peer : undefined);
     this.phase = phaseOf(s);
     this.reconnectAttempt = s.attempt ?? 0;
     // 空 label（连接中/已取消）保留上一次的连接标签，避免顶栏文案闪空
@@ -1078,11 +1128,12 @@ class SessionApp {
     if (s.connected) {
       this.waitForFreshLog = false;
       // 实际的连接事件要封行（自动重连的断开事件可能已被合并）；核对到的提示文字变化不封行。
-      if (!queried || !wasConnected || kindChanged) this.logViewPage.closeOpenRow();
+      // 服务器的换客边界随日志按序送达，不能在较早到达的状态事件里抢先截断半行。
+      if (!wasConnected || kindChanged || (!queried && s.kind !== "tcp_server")) this.logViewPage.closeOpenRow();
     }
     if (!s.connected) this.terminalPage.clear();
     else if (this.isRemoteTerminal()) this.terminalPage.syncPtySize();
-    this.protocolPage.setConnected(s.connected);
+    this.protocolPage.setConnected(s.connected && !this.serverWithoutPeer);
     this.renderConnUI();
     renderTabs();
     if (s.connected && !wasConnected) this.onLinkUp();
@@ -1112,6 +1163,7 @@ class SessionApp {
       this.connected = false;
       this.lastError = error;
     }
+    if (!this.connected) this.changePeer();
     if (error !== null) this.lastError = error;
     this.renderConnUI();
     renderTabs();
@@ -1128,14 +1180,23 @@ class SessionApp {
 
     // 按钮：连接 / 连接中（取消，带转圈）/ 断开
     const btn = this.q<HTMLButtonElement>("#connect-btn");
-    btn.textContent = busy ? t("conn.cancel") : this.connected ? t("conn.disconnect") : t("conn.connect");
+    const server = (this.connected ? this.linkedKind : this.connKind) === "tcp_server";
+    btn.textContent = busy ? t("conn.cancel")
+      : this.connected ? t(server ? "tcp.stop" : "conn.disconnect")
+      : t(server ? "tcp.start" : "conn.connect");
+    const blocked = this.serverWithoutPeer;
+    for (const id of ["#send-btn", "#timer-send", "#ms-loop", "#direct-input"]) {
+      this.q<HTMLInputElement | HTMLButtonElement>(id).disabled = blocked;
+    }
+    this.q<HTMLButtonElement>("#file-btn").disabled = this.sendingFile || blocked;
+    this.q("#ms-rows").querySelectorAll<HTMLButtonElement>(".ms-send").forEach((b) => { b.disabled = blocked; });
     btn.classList.toggle("danger", this.connected && !busy);
     btn.classList.toggle("busy", busy);
     btn.title = busy ? t("conn.cancelHint") : "";
 
     // 顶栏指示灯
     const dot = this.q("#conn-state");
-    dot.className = `dot ${connDotState(this.connected, this.phase, hasError)}`;
+    dot.className = `dot ${this.dotState}`;
     dot.title = hasError
       ? t("state.error", { e: this.lastError ?? "" })
       : this.phase === "reconnecting"
@@ -1143,7 +1204,7 @@ class SessionApp {
         : this.phase === "connecting"
           ? t("conn.connecting")
           : this.connected
-            ? t("state.connected")
+            ? (this.serverWithoutPeer ? t("tcp.wait") : t("state.connected"))
             : t("state.disconnected");
 
     // 连接标签（连接阶段 / 失败原因 / 连接目标）
@@ -1180,7 +1241,7 @@ class SessionApp {
       : hasError
         ? t("state.error", { e: this.lastError ?? "" })
         : this.connected
-          ? t("state.connectedWith", { label: this.connText })
+          ? (this.serverWithoutPeer ? this.connText : t("state.connectedWith", { label: this.connText }))
           : t("state.disconnected");
     sb.style.color = hasError ? "var(--err)" : "";
   }
@@ -1230,7 +1291,7 @@ class SessionApp {
     // 规则面板：初始规则来自标签快照；变更即推本会话引擎，值级持久化交给轮询
     this.rulesPanel = new RulesPanel(this.el, this.api, rules0, saveTabs);
     // 协议页：传输复用本会话顶部栏连接（发送走 api.send，响应走 onRaw 原始流）
-    this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected);
+    this.protocolPage = new ProtocolPage(this.q("#page-protocol"), this.api, () => this.connected && !this.serverWithoutPeer);
     // 工具页：纯前端计算器目录，不依赖连接
     this.toolsPage = new ToolsPage(this.q("#page-tools"));
 
@@ -1695,7 +1756,7 @@ class SessionApp {
         .send({ text, newline: "none", echo: this.localEchoOn() })
         .catch((e) => this.setHint(t("log.send.error", { e })));
     const handleDirectKey = (e: KeyboardEvent) => {
-      if (!direct.checked) return; // 直通关闭：完全放行，保留浏览器默认行为；常驻挂载不依赖 change 事件
+      if (!direct.checked || this.serverWithoutPeer) return; // 直通关闭：完全放行，保留浏览器默认行为；常驻挂载不依赖 change 事件
       if (e.ctrlKey || e.metaKey || e.altKey) return; // 保留浏览器快捷键(复制/全选等)
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1725,17 +1786,19 @@ class SessionApp {
     this.q("#file-input").addEventListener("change", async (e) => {
       const input = e.target as HTMLInputElement;
       const file = input.files?.[0];
-      if (!file) return;
+      if (!file || this.serverWithoutPeer) return;
+      const epoch = this.peerEpoch;
       const fileBtn = this.q<HTMLButtonElement>("#file-btn");
       const CHUNK = 512;
       const baud = Math.max(1, Number(this.baudDd.value) || 115200);
       let sentBytes = 0;
-      fileBtn.disabled = true;
+      this.sendingFile = fileBtn.disabled = true;
       try {
         const bytes = new Uint8Array(await file.arrayBuffer()); // 文件选好后被删 / 无权限时会抛
         const t0 = performance.now();
         const totalChunks = Math.ceil(bytes.length / CHUNK);
         for (let i = 0; i < totalChunks; i++) {
+          if (epoch !== this.peerEpoch) throw t("tcp.changed");
           const chunk = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
           const hex = [...chunk].map((b) => b.toString(16).padStart(2, "0")).join("");
           await this.api.send({ hex, newline: "none" });
@@ -1750,7 +1813,8 @@ class SessionApp {
         this.setHint(t("log.file.error", { e: err }));
       } finally {
         setBtnLabel(fileBtn, t("log.file"));
-        fileBtn.disabled = false;
+        this.sendingFile = false;
+        fileBtn.disabled = this.serverWithoutPeer;
         input.value = "";
       }
     });
@@ -1785,7 +1849,7 @@ class SessionApp {
   private async doSend(textOverride?: string) {
     const sendInput = this.q<HTMLTextAreaElement>("#send-input");
     const content = textOverride ?? sendInput.value;
-    if (!content) return;
+    if (!content || this.serverWithoutPeer) return;
     try {
       const hex = this.sendModeDd.value === "hex";
       await this.sendFrame(hex ? content.trim() : content, hex, this.realNewline());
@@ -1868,6 +1932,7 @@ class SessionApp {
       const { vid, pid } = parseDeviceKey(key);
       return key ? `${kind.toUpperCase()}_${hex4(vid)}:${hex4(pid)}` : kind.toUpperCase();
     }
+    if (kind === "tcp_server") return "TCP_Server_" + this.serverAddress;
     const host = this.tcpHostDd.value.trim();
     const port = this.q<HTMLInputElement>("#tcp-port").value.trim();
     const tag = kind === "ssh" ? "SSH" : kind === "telnet" ? "Telnet" : kind === "udp_client" ? "UDP" : "TCP";
@@ -2082,6 +2147,8 @@ class SessionApp {
           this.persistMs();
         });
         const sendOne = document.createElement("button");
+        sendOne.className = "ms-send";
+        sendOne.disabled = this.serverWithoutPeer;
         sendOne.textContent = t("multistr.send");
         sendOne.addEventListener("click", () =>
           void this.sendMsRow(row).catch((e) => this.setHint(t("log.send.error", { e }))),
@@ -2102,7 +2169,7 @@ class SessionApp {
   }
 
   private async sendMsRow(row: MsRow) {
-    if (!row.content && this.sendChecksumDd.value !== "none") return;
+    if (this.serverWithoutPeer || (!row.content && this.sendChecksumDd.value !== "none")) return;
     await this.sendFrame(row.content, row.hex, row.hex ? "none" : this.realNewline());
   }
 
@@ -2117,6 +2184,7 @@ class SessionApp {
     r["conn.stopbits"] = this.stopbitsDd.value;
     r["conn.flowctl"] = this.flowctlDd.value;
     r["conn.tcphost"] = this.tcpHostDd.value;
+    r["conn.tcpbind"] = this.q<HTMLInputElement>("#tcp-bind").value.trim();
     r["conn.tcpport"] = (this.q("#tcp-port") as HTMLInputElement).value;
     r["conn.tcpport.user"] = this.portByUser ? "1" : "";
     r["conn.sshuser"] = (this.q("#ssh-user") as HTMLInputElement).value;
@@ -2171,6 +2239,7 @@ class SessionApp {
     if (g("conn.stopbits")) this.stopbitsDd.setValue(g("conn.stopbits"));
     if (g("conn.flowctl")) this.flowctlDd.setValue(g("conn.flowctl"));
     if (g("conn.tcphost")) this.tcpHostDd.setValue(g("conn.tcphost"));
+    if (g("conn.tcpbind")) this.q<HTMLInputElement>("#tcp-bind").value = g("conn.tcpbind");
     if (g("conn.tcpport")) {
       (this.q("#tcp-port") as HTMLInputElement).value = g("conn.tcpport");
       this.portByUser = isUserPort(g("conn.tcpport"), this.connKind, r["conn.tcpport.user"]);
@@ -2606,6 +2675,7 @@ function createSession(name: string | null, snap?: Record<string, string>, id?: 
 function tabTitle(s: SessionApp): string {
   if (s.customName) return s.customName;
   if (s.connected && s.stateLabel) return s.connText;
+  if (s.connKind === "tcp_server") return t("conn.tcpServer") + " " + s.serverAddress;
   if (s.connKind === "serial" && s.portDd.value) return `${shortPortName(s.portDd.value)} @ ${s.baudDd.value}`;
   if ((s.connKind === "tcp_client" || s.connKind === "udp_client" || s.connKind === "ssh" || s.connKind === "telnet") && s.tcpHostDd.value) {
     const proto =
@@ -2711,7 +2781,7 @@ function renderTabs() {
     tab.classList.toggle("active", id === activeId);
     tab.title = s.lastError ? t("state.error", { e: s.lastError }) : tabTitle(s);
     // 与顶栏指示灯同一判据（连接中/重连中=脉冲，失败=红，未连接=灰）
-    tab.querySelector(".tab-dot")!.className = `tab-dot ${connDotState(s.connected, s.phase, s.lastError !== null)}`;
+    tab.querySelector(".tab-dot")!.className = `tab-dot ${s.dotState}`;
     const label = tab.querySelector<HTMLElement>(".tab-label")!;
     if (renamingId === id) {
       if (!label.querySelector("input")) label.replaceChildren(makeRenameInput(s));
@@ -3426,9 +3496,9 @@ function syncExplodeDots() {
     const s = sessions.get(et.sid);
     const live = et.tileEl.querySelector<HTMLElement>(".explode-tile-live");
     if (!s || !live) continue;
-    const st = connDotState(s.connected, s.phase, s.lastError !== null);
+    const st = s.dotState;
     live.className = `explode-tile-live ${st}`;
-    live.title = t(st === "on" ? "explode.live" : st === "busy" ? "conn.connecting" : "state.disconnected");
+    live.title = t(st === "listening" ? "tcp.wait" : st === "on" ? "explode.live" : st === "busy" ? "conn.connecting" : "state.disconnected");
   }
 }
 

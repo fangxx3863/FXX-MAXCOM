@@ -97,6 +97,11 @@ export interface SessionApi {
 /** 每个会话一条写通道队列，供 closeSession 关闭 */
 const writeQueues = new Map<string, CallQueue>();
 
+/** 监听窗口不变也可能换了 TCP 客户端，不能把队列中尚未发出的内容交给下一位。 */
+export function resetWrites(session: string) {
+  writeQueues.get(session)?.reset();
+}
+
 function realApi(session: string): SessionApi {
   const writes = createCallQueue(() => "未连接"); // 走写通道的调用必须保序；措辞与后端一致
   writeQueues.set(session, writes);

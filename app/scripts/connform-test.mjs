@@ -73,10 +73,14 @@ async function partA() {
   eq("USB 键：旧键取第一个，新键取原设备", ["1209:0001", usb[1]].map((k) => M.matchDeviceKey(k, usb)), usb);
   eq("设备不在：键原样保留", M.matchDeviceKey("1209:0001:C", usb), "1209:0001:C");
 
-  eq("默认端口", ["telnet", "ssh", "tcp_client", "udp_client", "serial"].map(M.defaultPort), [23, 22, 8888, 8888, 8888]);
+  eq("默认端口", ["telnet", "ssh", "tcp_client", "tcp_server", "udp_client", "serial"].map(M.defaultPort), [23, 22, 8888, 8888, 8888, 8888]);
   for (const [raw, kind, want] of [
     ["", "telnet", ok(23)],
     ["", "tcp_client", ok(8888)],
+    ["", "tcp_server", ok(8888)],
+    ["0", "tcp_server", bad],
+    ["65535", "tcp_server", ok(65535)],
+    ["65536", "tcp_server", bad],
     [" 502 ", "tcp_client", ok(502)],
     ["65535", "udp_client", ok(65535)],
     ["0", "ssh", bad],
@@ -139,7 +143,8 @@ const readBundle = () => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const KINDS = ["serial", "tcp_client", "udp_client", "ssh", "telnet", "rtt", "winusb", "hid"];
+const KINDS = { serial: "串口", tcp_client: "TCP 客户端", tcp_server: "TCP 服务器", udp_client: "UDP",
+  ssh: "SSH", telnet: "Telnet", rtt: "RTT", winusb: "WinUSB", hid: "HID" };
 
 /** `tabs`：预置的标签页存档（验证重启后恢复） */
 function boot(tabs) {
@@ -180,7 +185,7 @@ function boot(tabs) {
     pick(kind) {
       const dd = q("#topbar .dd");
       click(dd.querySelector(".dd-face"));
-      click(dd.querySelectorAll(".dd-item")[KINDS.indexOf(kind)]);
+      click([...dd.querySelectorAll(".dd-item")].find((item) => item.textContent === KINDS[kind]));
     },
     type(sel, v) {
       q(sel).value = v;

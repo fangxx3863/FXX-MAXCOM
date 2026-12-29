@@ -18,6 +18,7 @@ export interface SshOptions {
 export type ConnConfig =
   | { type: "serial"; port: string; baud: number; data_bits: number; parity: Parity; stop_bits: StopBits; flow_control: FlowControl }
   | { type: "tcp_client"; host: string; port: number }
+  | { type: "tcp_server"; host: string; port: number }
   | { type: "udp_client"; host: string; port: number }
   | { type: "ssh"; host: string; port: number; username: string; password?: string; cols?: number; rows?: number }
   | { type: "telnet"; host: string; port: number; cols?: number; rows?: number }
@@ -168,6 +169,8 @@ export interface ConnState {
    * 因为连接可能是 MCP/AI 侧发起的，未必等于用户上次在下拉里的选择。
    */
   kind?: ConnKind;
+  /** TCP 服务器的当前客户端。监听中但尚未接入时为空。 */
+  tcp_peer?: string;
   /** 链路正常但需要用户知道的状况（目标停在断点、RTT 因烧录暂停等）；解除后随下一条状态消失 */
   notice?: string;
 }

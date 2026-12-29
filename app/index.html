@@ -52,6 +52,11 @@
         <div id="serial-port-dd" class="grow"></div>
         <button id="refresh-ports" title="刷新串口列表" data-i18n-title="refresh.ports" class="icon-btn"><i data-icon="refresh" aria-hidden="true"></i></button>
         <div id="tcp-host-dd" class="hidden"></div>
+        <label id="tcp-bind-field" class="fld hidden" data-i18n-title="tcp.bindHint">
+          <span data-i18n="tcp.local">本地 IP</span>
+          <input id="tcp-bind" type="text" autocomplete="off" spellcheck="false" placeholder="127.0.0.1" value="127.0.0.1" />
+          <datalist><option value="127.0.0.1"></option><option value="::1"></option><option value="0.0.0.0"></option><option value="::"></option></datalist>
+        </label>
         <input id="tcp-port" type="number" data-i18n-placeholder="tcp.port.placeholder" placeholder="端口" value="8888" class="hidden" />
         <div id="probe-dd" class="rtt-only hidden"></div>
         <button id="refresh-probes" title="刷新探针列表" data-i18n-title="refresh.probes" class="icon-btn rtt-only hidden"><i data-icon="refresh" aria-hidden="true"></i></button>

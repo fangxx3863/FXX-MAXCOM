@@ -33,7 +33,9 @@ MAXCOM 是一款面向嵌入式与现场调试的跨平台桌面工具，**Rust 
 
 ## 🖥 连接方式
 
-串口、USB（WinUSB）、HID、TCP 客户端、UDP、Telnet、SSH、RTT（调试探针），支持 DTR / RTS / 自动重连等常用控制。
+串口、USB（WinUSB）、HID、TCP 客户端和服务器、UDP、Telnet、SSH、RTT（调试探针），支持 DTR / RTS / 自动重连等常用控制。
+
+选择 **TCP 服务器**，填写本地 IP 和端口后点「开始监听」。默认 `127.0.0.1:8888` 只接受本机连接。局域网调试时填写本机网卡的 IP。蓝灯表示等待客户端，绿灯表示可收发。每个标签页同时只接入一个客户端，多余连接会被关闭。对端断开后继续监听，定时和循环发送会停止。点「停止监听」释放端口。
 
 ## 🤖 AI 接入（MCP）
 
@@ -150,7 +152,9 @@ MAXCOM is a cross-platform desktop tool for embedded and field debugging, with a
 
 ## 🖥 Connections
 
-Serial, USB (WinUSB), HID, TCP client, UDP, Telnet, SSH and RTT (debug probe), with common controls like DTR / RTS / auto-reconnect.
+Serial, USB (WinUSB), HID, TCP client and server, UDP, Telnet, SSH and RTT (debug probe), with common controls like DTR / RTS / auto-reconnect.
+
+Select **TCP Server**, enter a local IP and port, then click **Start listening**. The default `127.0.0.1:8888` accepts local connections only. For LAN access, enter the IP of the local network adapter. Blue means waiting, green means ready to exchange data. Each tab accepts one client at a time and closes additional connections. When the client leaves, timed and looped sends stop and the listener waits for the next client. **Stop listening** releases the port.
 
 ## 🤖 AI integration (MCP)
 

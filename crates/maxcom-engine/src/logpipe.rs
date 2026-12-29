@@ -22,6 +22,8 @@ pub(crate) struct LogPipe {
     splitter: LineSplitter,
     /// 已展示但尚未换行的原文（保留 ANSI）。超限后到下一行之前只发增量。
     line_source: Option<String>,
+    /// 最后一次实际投递的是半行；与过滤前的原文、批次是否已刷出无关。
+    open_partial: bool,
     /// 超时分包：不按换行拆，整段累积，空闲封行输出为一个时间块
     time_buf: Vec<u8>,
     pub(crate) colorize: ColorizeEngine,
@@ -45,6 +47,7 @@ impl LogPipe {
             decoder: StreamDecoder::new(&options.encoding),
             splitter,
             line_source: Some(String::new()),
+            open_partial: false,
             time_buf: Vec::new(),
             colorize: ColorizeEngine::new(true),
             filter: FilterEngine::new(),
@@ -69,6 +72,7 @@ impl LogPipe {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.open_partial = false;
         self.splitter.clear();
         self.line_source = Some(String::new());
         self.time_buf.clear();
@@ -81,9 +85,28 @@ impl LogPipe {
 
     pub(crate) fn feed(&mut self, chunk: Chunk) {
         let now = chunk.at_ms;
+        if chunk.is_boundary() {
+            self.finish();
+            // 已刷出的半行在前端与捕获文件里仍可续写。只封行，不伪造接收字节。
+            if self.open_partial {
+                self.batch.push(LogEntryDto {
+                    ts_ms: self.last_data_ms,
+                    text: String::new(),
+                    segments: vec![],
+                    repaint: None,
+                    raw_hex: String::new(),
+                    partial: false,
+                    dir: self.dir,
+                    skipped: 0,
+                });
+            }
+            self.clear();
+            return;
+        }
         if chunk.skipped > 0 {
             // 来不及处理而跳过：前后都不是整行，不能接在一起；就地占一条注明
             self.finish();
+            self.open_partial = false;
             self.batch.push(LogEntryDto::gap(now, chunk.skipped));
             return;
         }
@@ -225,6 +248,7 @@ impl LogPipe {
                 self.line_source = Some(src);
             }
         }
+        self.open_partial = partial;
         self.batch.push(LogEntryDto {
             ts_ms,
             repaint,

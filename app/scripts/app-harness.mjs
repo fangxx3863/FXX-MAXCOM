@@ -28,8 +28,23 @@ function fakeTauri() {
   });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const S = (s) => (E.sess[s] ??= { active: null, attempt: 0, gen: 0 });
-  const st = (phase, a) => ({ connected: phase === "connected", label: String(a?.port ?? a?.type ?? ""), error: null, phase, attempt: 0, ...(phase === "connected" ? { kind: a.type } : {}) });
+  const st = (phase, a) => {
+    const s = { connected: phase === "connected", label: String(a?.port ?? a?.type ?? ""), error: null, phase, attempt: 0 };
+    if (s.connected) s.kind = a.type;
+    if (s.connected && a.type === "tcp_server") {
+      s.label = `TCP Server ${a.host}:${a.port}`;
+      s.tcp_peer = a.tcp_peer;
+    }
+    return s;
+  };
   const state = (session, s) => E.emit("conn://state", { session, state: s });
+  // 与 conn_state 共用状态源，可单独模拟某次客户端变更事件丢失。
+  E.tcpPeer = (session, peer, notify = true) => {
+    const s = S(session);
+    if (s.active?.type !== "tcp_server") throw new Error("TCP listener is not active");
+    s.active = { ...s.active, tcp_peer: peer };
+    if (notify) state(session, st("connected", s.active));
+  };
   const cmds = {
     list_ports: () => E.ports.map((device) => ({ device, description: "" })),
     list_probes: () => E.probes, list_usb_devices: () => E.usb, list_hid_devices: () => E.hid, list_chips: () => [],

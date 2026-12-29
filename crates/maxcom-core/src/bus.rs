@@ -138,6 +138,7 @@ impl State {
         if let Some(last) = self.chunks.back_mut() {
             // 只并同一毫秒的：隔了多久由消费者判断，不能在这里抹掉
             if (last.dir, last.at_ms, last.skipped) == (dir, at_ms, 0)
+                && !last.is_boundary()
                 && last.bytes.len() + data.len() <= MERGE_TO
             {
                 // 一次要足，免得逐次翻倍、反复搬动
@@ -176,6 +177,11 @@ impl State {
 }
 
 impl Chunk {
+    /// 有序的流边界，不代表丢包。常规发布会忽略空数据，因此不会与真实载荷混淆。
+    pub fn is_boundary(&self) -> bool {
+        self.bytes.is_empty() && self.skipped == 0
+    }
+
     fn gap(skipped: u64, at_ms: u64) -> Self {
         Self {
             bytes: Vec::new(),
@@ -305,6 +311,20 @@ impl Bus {
         }
     }
 
+    /// 让所有订阅者在先前积压的数据之后切断半行 / 半帧，不插入任何伪造字节。
+    pub fn stream_boundary(&self, at_ms: u64) {
+        for q in self.sinks(|_| true) {
+            let mut state = q.state.lock().unwrap();
+            if !state.gone && !state.closed {
+                if let Some(gap) = state.take_gap() {
+                    state.put(gap);
+                }
+                state.put(Chunk::gap(0, at_ms));
+                let _ = q.ready.try_send(());
+            }
+        }
+    }
+
     /// 数据源有流控而消费者落后太多时，在此等它们腾出位置。返回是否等过
     pub fn throttle(&self) -> bool {
         let sinks = self.sinks(|_| true);
@@ -373,6 +393,34 @@ mod tests {
             "定向发布须带上调用方给出的方向（本地回显 = Tx）"
         );
         assert!(plot.try_recv().is_err(), "绘图订阅者不应收到定向消息");
+    }
+
+    #[test]
+    fn empty_input_is_ignored_but_a_blank_line_is_data() {
+        let bus = Bus::new(true);
+        let log = bus.subscribe("log");
+        bus.publish(&[], 1, 0);
+        bus.publish_to("log", &[], Dir::Tx, 1);
+        assert!(log.is_empty());
+        bus.publish(b"\r\n", 2, 0);
+        let line = log.recv().unwrap();
+        assert!(!line.is_boundary());
+        assert_eq!(line.bytes, b"\r\n");
+    }
+
+    #[test]
+    fn boundary_separates_even_same_tick_data() {
+        let bus = Bus::new(true);
+        let log = bus.subscribe("log");
+        let plot = bus.subscribe("plot");
+        bus.publish(b"a", 1, 0);
+        bus.stream_boundary(1);
+        bus.publish(b"b", 1, 0);
+        for sub in [log, plot] {
+            assert_eq!(sub.recv().unwrap().bytes, b"a");
+            assert!(sub.recv().unwrap().is_boundary());
+            assert_eq!(sub.recv().unwrap().bytes, b"b");
+        }
     }
 
     #[test]

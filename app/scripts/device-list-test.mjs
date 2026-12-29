@@ -15,7 +15,11 @@ const pick = async (sel, i) => {
   await page.click(`${sel} .dd-item:nth-child(${i + 1})`);
   await sleep(60);
 };
-const kind = (i) => pick(dd(".tb-type .dd"), i);
+const kind = async (label) => {
+  await page.click(dd(".tb-type .dd-face"));
+  await page.locator(".dd-popup:not(.hidden)").getByText(label, { exact: true }).click();
+  await sleep(60);
+};
 const eng = (o) => page.evaluate((v) => Object.assign(window.__ENG, v), o);
 const target = dd(".tb-target .dd:not(.hidden)");
 const sent = async () => {
@@ -41,7 +45,7 @@ await sleep(60);
 check("插回后标注消失", (await label(target)) === "COM7", await label(target));
 
 // ── 探针 ──
-await kind(5);
+await kind("RTT");
 await pick(target, 1);
 await eng({ probes: [PROBE("1")] });
 await page.click(cur("#refresh-probes"));
@@ -49,7 +53,7 @@ await sleep(60);
 check("探针拔掉：保留并注明，名字还认得出", /未接入.*ST-Link.*:2/.test(await label(target)), await label(target));
 
 // ── WinUSB：接口列表跟着设备走 ──
-await kind(6);
+await kind("WinUSB");
 const usbDev = dd(".tb-target .dd.usb-only"), iface = cur("#topbar .dd.usb-only >> nth=1");
 const ifaceItems = async () => {
   await page.click(`${iface} >> .dd-face`);
@@ -82,7 +86,7 @@ c = await sent();
 check("设备没插上：刷新后仍是原设备原接口", c.serial === "B" && c.interface === 3 && /未接入/.test(await page.textContent(`${devSel} >> .dd-label`)), c);
 
 // ── HID ──
-await kind(7);
+await kind("HID");
 await pick(target, 1);
 await eng({ hid: [HID("1")] });
 await page.click(cur("#refresh-hid"));
@@ -91,7 +95,7 @@ c = await sent();
 check("HID 拔掉：保留原来那台", c.serial === "2" && /未接入/.test(await label(target)), c);
 
 // ── 重启后 RTT 页就有探针列表 ──
-await kind(5);
+await kind("RTT");
 await sleep(1500);
 await page.reload();
 await page.waitForFunction(() => window.__MAXCOM_READY__ === true);
