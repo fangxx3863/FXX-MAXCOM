@@ -27,6 +27,7 @@ export interface RulesSnapshot {
   filters: FilterRuleUi[];
   colors: ColorRuleUi[];
   master: boolean;
+  builtins: boolean;
   ansiYield: boolean;
 }
 
@@ -36,6 +37,7 @@ export class RulesPanel {
   private filters: FilterRuleUi[];
   private colors: ColorRuleUi[];
   private master: boolean;
+  private builtins: boolean;
   private ansiYield: boolean;
   // 爆炸视图会把收发页搬出本会话的根节点，之后再从根节点查就找不到了：构造时就取好
   private panel: HTMLElement;
@@ -52,6 +54,7 @@ export class RulesPanel {
     this.filters = initial.filters ?? [];
     this.colors = initial.colors ?? [];
     this.master = initial.master ?? true;
+    this.builtins = initial.builtins ?? true;
     this.ansiYield = initial.ansiYield ?? true;
 
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector<T>(sel)!;
@@ -68,11 +71,17 @@ export class RulesPanel {
     });
 
     const masterChk = q<HTMLInputElement>("#color-master");
+    const builtinChk = q<HTMLInputElement>("#color-builtins");
     const yieldChk = q<HTMLInputElement>("#color-yield");
     masterChk.checked = this.master;
+    builtinChk.checked = this.builtins;
     yieldChk.checked = this.ansiYield;
     masterChk.addEventListener("change", () => {
       this.master = masterChk.checked;
+      this.changed();
+    });
+    builtinChk.addEventListener("change", () => {
+      this.builtins = builtinChk.checked;
       this.changed();
     });
     yieldChk.addEventListener("change", () => {
@@ -117,7 +126,7 @@ export class RulesPanel {
   /** 收集当前规则（标签页快照持久化用） */
   snapshot(): RulesSnapshot {
     const cp = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-    return { filters: cp(this.filters), colors: cp(this.colors), master: this.master, ansiYield: this.ansiYield };
+    return { filters: cp(this.filters), colors: cp(this.colors), master: this.master, builtins: this.builtins, ansiYield: this.ansiYield };
   }
 
   private changed() {
@@ -166,6 +175,7 @@ export class RulesPanel {
           bold: r.bold,
           enabled: r.enabled,
         })),
+      this.builtins,
     );
   }
 

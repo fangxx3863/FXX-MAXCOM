@@ -359,7 +359,7 @@ fn a_failed_capture_save_can_be_retried() {
     mgr.disconnect();
 }
 
-/// 内置染色规则始终在场；用户规则（界面不设优先级）优先于它们。
+/// 内置染色规则默认开启；用户规则（界面不设优先级）优先于它们。
 #[test]
 fn builtin_colours_apply_and_user_rules_win() {
     let rule = |pattern: &str| ColorRule {
@@ -382,9 +382,18 @@ fn builtin_colours_apply_and_user_rules_win() {
         let seg = g[before].segments.iter().find(|s| s.text.contains(word));
         seg.expect(word).fg.clone()
     };
-    // 连接前设好的规则
-    mgr.set_color_rules(true, true, vec![rule("motor")]);
+    // 连接前关闭内置规则：仍保留用户规则和设备的 ANSI 颜色。
+    mgr.set_color_rules_with_builtins(true, true, vec![rule("motor")], false);
     mgr.connect(cfg).unwrap();
+    assert_eq!(colour_of("[E] pump", "pump"), None);
+    assert_eq!(colour_of("[E] motor", "motor").as_deref(), Some("#123456"));
+    assert_eq!(
+        colour_of("\x1b[32mpump\x1b[0m", "pump").as_deref(),
+        Some("green")
+    );
+    // 老接口默认开启内置规则。
+    mgr.set_color_rules(true, true, vec![rule("motor")]);
+    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(colour_of("[E] pump", "pump").as_deref(), Some("red"));
     assert_eq!(colour_of("[E] motor", "motor").as_deref(), Some("#123456"));
     // 连接中更换
@@ -392,6 +401,10 @@ fn builtin_colours_apply_and_user_rules_win() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(colour_of("[E] pump", "pump").as_deref(), Some("#123456"));
     assert_eq!(colour_of("[E] motor", "motor").as_deref(), Some("red"));
+    mgr.set_color_rules_with_builtins(true, true, vec![rule("pump")], false);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(colour_of("[E] motor", "motor"), None);
+    assert_eq!(colour_of("[E] pump", "pump").as_deref(), Some("#123456"));
     mgr.disconnect();
 }
 

@@ -359,10 +359,11 @@ pub fn set_color_rules(
     master: bool,
     ansi_yield: bool,
     rules: Vec<ColorRule>,
+    builtins: Option<bool>,
     state: State<'_, AppState>,
 ) {
     state.with(&session, |mgr| {
-        mgr.set_color_rules(master, ansi_yield, rules)
+        mgr.set_color_rules_with_builtins(master, ansi_yield, rules, builtins.unwrap_or(true))
     });
 }
 

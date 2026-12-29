@@ -526,14 +526,18 @@ pub struct SendPayload {
     pub echo: bool,
 }
 
+#[derive(Clone)]
+struct ColorSettings {
+    master: bool,
+    ansi_yield: bool,
+    builtins: bool,
+    rules: Vec<ColorRule>,
+}
+
 enum Cmd {
     SetLogOptions(LogOptions),
     SetFilters(Vec<FilterRule>),
-    SetColorRules {
-        master: bool,
-        ansi_yield: bool,
-        rules: Vec<ColorRule>,
-    },
+    SetColorRules(ColorSettings),
     ClearLog,
 }
 
@@ -760,7 +764,7 @@ pub struct SessionManager {
     log_capture: Arc<Mutex<Option<LogCapture>>>,
     /// 持久化配置：连接后重放给新线程引擎（修复冷启动时因未连接被丢弃的规则）
     filters: Mutex<Vec<FilterRule>>,
-    colors: Mutex<(bool, bool, Vec<ColorRule>)>,
+    colors: Mutex<ColorSettings>,
     log_options: Mutex<LogOptions>,
     leases: Arc<Leases>,
     /// 已回收的会话里可能还在处理积压数据的线程，见 [`Self::reap_dead`]
@@ -823,7 +827,12 @@ impl SessionManager {
             capture_dropped: Arc::new(AtomicU64::new(0)),
             log_capture: Arc::new(Mutex::new(None)),
             filters: Mutex::new(Vec::new()),
-            colors: Mutex::new((true, true, Vec::new())),
+            colors: Mutex::new(ColorSettings {
+                master: true,
+                ansi_yield: true,
+                builtins: true,
+                rules: Vec::new(),
+            }),
             log_options: Mutex::new(LogOptions::default()),
             leases: Arc::default(),
             lingering: Mutex::new(None),
@@ -1593,8 +1602,8 @@ impl SessionManager {
         for r in self.filters.lock().unwrap().iter() {
             pipe.filter.add_rule(r);
         }
-        let (master, ansi_yield, rules) = self.colors.lock().unwrap().clone();
-        set_color_rules(&mut pipe.colorize, master, ansi_yield, rules);
+        let colors = self.colors.lock().unwrap().clone();
+        set_color_rules(&mut pipe.colorize, colors);
         let run = move || {
             let _lease = lease_l;
             let mut cmd_rx = cmd_rx;
@@ -1609,8 +1618,8 @@ impl SessionManager {
                             pipe.filter.reset();
                             rules.iter().for_each(|r| pipe.filter.add_rule(r));
                         }
-                        Ok(Cmd::SetColorRules { master, ansi_yield, rules }) => {
-                            set_color_rules(&mut pipe.colorize, master, ansi_yield, rules);
+                        Ok(Cmd::SetColorRules(colors)) => {
+                            set_color_rules(&mut pipe.colorize, colors);
                         }
                         Ok(Cmd::ClearLog) => pipe.clear(),
                         // 会话对象已回收，但积压的数据还要处理完
@@ -1928,13 +1937,26 @@ impl SessionManager {
     }
 
     pub fn set_color_rules(&self, master: bool, ansi_yield: bool, rules: Vec<ColorRule>) {
-        *self.colors.lock().unwrap() = (master, ansi_yield, rules.clone());
+        self.set_color_rules_with_builtins(master, ansi_yield, rules, true);
+    }
+
+    /// 仅控制系统规则是否装入。用户规则与设备 ANSI 仍按原有优先级生效。
+    pub fn set_color_rules_with_builtins(
+        &self,
+        master: bool,
+        ansi_yield: bool,
+        rules: Vec<ColorRule>,
+        builtins: bool,
+    ) {
+        let colors = ColorSettings {
+            master,
+            ansi_yield,
+            builtins,
+            rules,
+        };
+        *self.colors.lock().unwrap() = colors.clone();
         if let Some(a) = &*self.active.lock().unwrap() {
-            let _ = a.cmd_tx.send(Cmd::SetColorRules {
-                master,
-                ansi_yield,
-                rules,
-            });
+            let _ = a.cmd_tx.send(Cmd::SetColorRules(colors));
         }
     }
 
@@ -1992,16 +2014,11 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
 
 /// 换上用户规则（内置规则保留）。界面上的规则没有优先级一栏，这里让它们排在内置规则之前：
 /// 否则 `[ERR] motor fail` 会先被等级规则整行染红，用户给 `motor` 配的颜色永远不生效。
-fn set_color_rules(
-    engine: &mut ColorizeEngine,
-    master: bool,
-    ansi_yield: bool,
-    rules: Vec<ColorRule>,
-) {
-    engine.master_enabled = master;
-    engine.ansi_yield = ansi_yield;
-    engine.reset();
-    for mut r in rules {
+fn set_color_rules(engine: &mut ColorizeEngine, colors: ColorSettings) {
+    *engine = ColorizeEngine::new(colors.builtins);
+    engine.master_enabled = colors.master;
+    engine.ansi_yield = colors.ansi_yield;
+    for mut r in colors.rules {
         r.priority.get_or_insert(0.0);
         engine.register(r);
     }

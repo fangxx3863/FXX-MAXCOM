@@ -59,7 +59,7 @@ export interface SessionApi {
   resizePty(cols: number, rows: number): Promise<void>;
   setLogOptions(o: LogOptionsDto): Promise<void>;
   setFilters(rules: unknown[]): Promise<void>;
-  setColorRules(master: boolean, ansi_yield: boolean, rules: unknown[]): Promise<void>;
+  setColorRules(master: boolean, ansi_yield: boolean, rules: unknown[], builtins?: boolean): Promise<void>;
   clearLog(): Promise<void>;
   getStats(): Promise<StatsSnapshot>;
   setPlotFormat(fmt: DataFormat): Promise<void>;
@@ -115,8 +115,8 @@ function realApi(session: string): SessionApi {
     resizePty: (cols, rows) => writes.run(() => invoke<void>("resize_pty", { session, cols, rows })),
     setLogOptions: (o) => invoke<void>("set_log_options", { session, o }),
     setFilters: (rules) => invoke<void>("set_filters", { session, rules }),
-    setColorRules: (master, ansi_yield, rules) =>
-      invoke<void>("set_color_rules", { session, master, ansiYield: ansi_yield, rules }),
+    setColorRules: (master, ansi_yield, rules, builtins = true) =>
+      invoke<void>("set_color_rules", { session, master, ansiYield: ansi_yield, rules, builtins }),
     clearLog: () => invoke<void>("clear_log", { session }),
     getStats: () => invoke<StatsSnapshot>("get_stats", { session }),
     setPlotFormat: (fmt) => invoke<void>("set_plot_format", { session, fmt }),
