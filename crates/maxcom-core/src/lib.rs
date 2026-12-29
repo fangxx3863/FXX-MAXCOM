@@ -14,6 +14,7 @@ pub mod filter;
 pub mod framing;
 pub mod modem;
 pub mod plot;
+pub mod project;
 pub mod splitter;
 pub mod stats;
 pub mod telnet;

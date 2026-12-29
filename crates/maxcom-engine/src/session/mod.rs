@@ -202,9 +202,23 @@ impl Threads {
     }
 }
 
+enum Source {
+    Live(Box<crate::transport::ConnConfig>),
+    Replay(crate::replay::Replay),
+}
+
+impl Source {
+    fn config(&self) -> Option<&crate::transport::ConnConfig> {
+        match self {
+            Self::Live(config) => Some(config),
+            Self::Replay(_) => None,
+        }
+    }
+}
+
 /// 一个活动会话的全部资源
 struct Active {
-    config: crate::transport::ConnConfig,
+    source: Source,
     threads: Threads,
     /// 共享写句柄：自动重连成功后由读线程换新
     write: SharedWrite,
@@ -372,6 +386,8 @@ impl SessionManager {
     /// 用户连「断开」都点不动。
     fn with_active<T>(&self, f: impl FnOnce(&Active) -> T) -> Result<T, String> {
         match &*self.active.lock().unwrap() {
+            // 写路径在选中会话时拒绝回放：不能先记入 I/O、投递本地回显，再让 DeadWrite 报错。
+            Some(a) if matches!(a.source, Source::Replay(_)) => Err("离线回放只读".into()),
             Some(a) => Ok(f(a)),
             None => Err(NOT_CONNECTED.into()),
         }

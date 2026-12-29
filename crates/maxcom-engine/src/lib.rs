@@ -16,5 +16,6 @@ pub mod logcapture;
 mod logpipe;
 pub mod outbox;
 pub mod registry;
+pub mod replay;
 pub mod session;
 pub mod transport;

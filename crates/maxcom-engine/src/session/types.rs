@@ -113,7 +113,7 @@ pub struct ConnState {
     /// 自动重连已尝试次数（`phase == reconnecting` 时有意义）
     #[serde(default)]
     pub attempt: u32,
-    /// 实际链路类型（`ConnConfig::kind()` 的取值）。**只在这条链路确实建立/重连中时给出**。
+    /// 实际链路类型（`ConnConfig::kind()` 或只读的 `replay`）。**只在这条链路确实建立/重连中时给出**。
     ///
     /// 用途：前端据此回填顶栏「连接类型」下拉 —— 连接可能由 MCP/AI 侧发起，
     /// 此时下拉还停在用户上次的选择上，显示会与真实链路不符。

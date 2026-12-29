@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// 读线程的收尾，无论怎样退出都会执行。关闭总线后，日志 / 绘图线程取完积压的数据自行结束。
-struct ReaderExit {
-    status: Arc<SessionStatus>,
-    bus: Arc<Bus>,
+pub(super) struct ReaderExit {
+    pub(super) status: Arc<SessionStatus>,
+    pub(super) bus: Arc<Bus>,
 }
 
 impl Drop for ReaderExit {
@@ -58,15 +58,13 @@ impl SessionManager {
         active: &mut Active,
         mut read_half: Box<dyn TransportRead>,
     ) -> Result<Sender<()>, String> {
+        let config = active.source.config().ok_or("回放不支持重连")?;
         let mut reader = Reader {
             status: active.status.clone(),
             stop: active.threads.stop.clone(),
             auto: self.auto_reconnect.clone(),
-            delay_ms: reconnect_base_ms(
-                &active.config,
-                self.reconnect_delay_ms.load(Ordering::Relaxed),
-            ),
-            config: active.config.clone(),
+            delay_ms: reconnect_base_ms(config, self.reconnect_delay_ms.load(Ordering::Relaxed)),
+            config: config.clone(),
             label: active.label.clone(),
             port: active.port.clone(),
             lines: active.lines.clone(),

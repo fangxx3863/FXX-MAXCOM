@@ -16,5 +16,5 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 crossbeam-channel = "0.5"
 
-[dev-dependencies]
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 serde_json = { workspace = true }

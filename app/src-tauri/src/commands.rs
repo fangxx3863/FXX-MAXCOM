@@ -644,3 +644,76 @@ pub fn mcp_set_port(
 ) -> crate::mcp::McpStatus {
     crate::mcp::set_port(&mcp, state.inner().clone(), port)
 }
+
+// 工程快照与离线输入。ZIP 路径永远不会成为磁盘上的解压路径。
+use maxcom_core::project::{Project, MAX_BYTES};
+use maxcom_engine::replay::{Action, Capture, Format, Progress};
+
+#[tauri::command]
+pub async fn project_export(path: String, project: Project) -> Result<(), String> {
+    use std::io::Write;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dest = std::path::Path::new(&path);
+        if !dest
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("maxcomprj"))
+        {
+            return Err("工程扩展名应为 .maxcomprj".to_owned());
+        }
+        let data = project.pack()?;
+        let mut file = tempfile::NamedTempFile::new_in(dest.parent().ok_or("路径无效")?)
+            .map_err(|e| e.to_string())?;
+        file.write_all(&data)
+            .and_then(|_| file.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        file.persist(dest).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn project_open(path: String) -> Result<Project, String> {
+    use std::io::Read;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        Project::unpack(&bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn replay_open(
+    session: String,
+    path: String,
+    format: Format,
+    state: State<'_, AppState>,
+) -> Result<Progress, String> {
+    let capture = tauri::async_runtime::spawn_blocking(move || Capture::load(&path, format))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.tab(&session).ok_or(CLOSED)?.start_replay(capture)
+}
+
+#[tauri::command]
+pub fn replay_control(
+    session: String,
+    control: Action,
+    state: State<'_, AppState>,
+) -> Result<Progress, String> {
+    state
+        .get_mgr(&session)
+        .ok_or(CLOSED)?
+        .replay_control(control)
+}
+
+#[tauri::command]
+pub async fn replay_stop(session: String, state: State<'_, AppState>) -> Result<(), String> {
+    on_write_path(state.get_mgr(&session), SessionManager::stop_replay).await
+}

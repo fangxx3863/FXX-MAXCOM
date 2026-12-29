@@ -1,12 +1,14 @@
 //! 单一原始流：读线程同步分发，日志与绘图各自订阅总线。
 use super::capture::end_captured_line;
 use super::clock::{now_mono_ms, shown_wall_ms};
+use super::Source;
 use super::{
     wall_anchor_ms, Active, CaptureSink, Cmd, ColorSettings, ConnState, ControlLines, IoDir,
     IoRing, LogEntryDto, LogOptions, PlotSnapshotDto, SessionEvents, SessionManager,
     SessionOptions, SessionStatus, SharedWrite, Threads,
 };
 use crate::logpipe::{LogPipe, HEARTBEAT_MS};
+use crate::replay::{Action, Capture, Progress, Replay};
 use crate::transport::port_ident::PortMemory;
 use crossbeam_channel::{bounded, select, tick, Receiver, TryRecvError};
 use maxcom_core::bus::Bus;
@@ -128,7 +130,7 @@ impl SessionManager {
         }
         let port = Arc::new(Mutex::new(port));
         let mut active = Active {
-            config,
+            source: Source::Live(Box::new(config)),
             threads: Threads {
                 stop,
                 handles: Vec::new(),
@@ -156,6 +158,96 @@ impl SessionManager {
             self.events.state(&ConnState::up(label).with_kind(kind));
         }
         let _ = go_tx.send(());
+        Ok(())
+    }
+
+    /// 只在空闲标签页安装离线输入。读端与真实链路共用订阅屏障和接收流水线。
+    pub fn start_replay(&self, capture: Capture) -> Result<Progress, String> {
+        let mut guard = self.active.lock().unwrap();
+        self.reap_dead(&mut guard);
+        self.refuse_during_modem()?;
+        if guard.is_some()
+            || self.connecting.lock().unwrap().is_some()
+            || *self.leases.count.lock().unwrap() != 0
+        {
+            return Err(super::BUSY.into());
+        }
+        let control = Replay::new(&capture);
+        let progress = control.control(Action::Status)?;
+        let (cmd_tx, cmd_rx) = bounded(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let bus = Arc::new(Bus::new(true));
+        let status = SessionStatus::new();
+        status.link.store(true, Ordering::Relaxed);
+        let mut active = Active {
+            source: Source::Replay(control.clone()),
+            threads: Threads {
+                stop: stop.clone(),
+                handles: vec![],
+            },
+            write: Arc::new(Mutex::new(Box::new(crate::transport::DeadWrite(
+                "离线回放只读",
+            )))),
+            stats: Arc::new(StatsTracker::new()),
+            cmd_tx,
+            label: "Offline replay".into(),
+            kind: "replay",
+            lines: Arc::new(Mutex::new(ControlLines::default())),
+            bus: bus.clone(),
+            status: status.clone(),
+            port: Arc::new(Mutex::new(PortMemory::nothing())),
+            lease: self.leases.take(),
+        };
+        let lease = active.lease.clone();
+        let mut rx = RxPipeline::new(self, &active);
+        let events = self.events.clone();
+        let (go, ready) = bounded(1);
+        let worker = std::thread::Builder::new()
+            .name("replay".into())
+            .spawn(move || {
+                let _lease = lease;
+                // 与真实读线程一致，异常退出时也要关闭订阅，否则停止时会一直等消费线程退出。
+                let _exit = super::reconnect::ReaderExit {
+                    status,
+                    bus: bus.clone(),
+                };
+                if ready.recv().is_ok() {
+                    capture.drive(
+                        &control,
+                        &stop,
+                        |data| rx.publish(data, &bus, events.as_ref()),
+                        || bus.stream_boundary(now_mono_ms()),
+                    );
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        active.threads.handles.push(worker);
+        self.start_log(&mut active, cmd_rx)?;
+        self.start_plot(&mut active)?;
+        self.set_failure(None);
+        *guard = Some(active);
+        self.events
+            .state(&ConnState::up("Offline replay".into()).with_kind("replay"));
+        let _ = go.send(());
+        Ok(progress)
+    }
+
+    pub fn replay_control(&self, action: Action) -> Result<Progress, String> {
+        let guard = self.active.lock().unwrap();
+        match guard.as_ref().map(|a| &a.source) {
+            Some(Source::Replay(replay)) => replay.control(action),
+            _ => Err("当前会话未回放".into()),
+        }
+    }
+
+    pub fn stop_replay(&self) -> Result<(), String> {
+        let active = self
+            .active
+            .lock()
+            .unwrap()
+            .take_if(|a| matches!(a.source, Source::Replay(_)))
+            .ok_or("当前会话未回放")?;
+        self.teardown(Some(active));
         Ok(())
     }
 
@@ -245,9 +337,12 @@ impl SessionManager {
         let mut overdue = Overdue::new(&active.threads.stop);
         let plot = self.plot.clone();
         let lease_p = active.lease.clone();
-        plot.lock()
-            .unwrap()
-            .on_link_up(active.config.joins_midstream());
+        plot.lock().unwrap().on_link_up(
+            active
+                .source
+                .config()
+                .is_some_and(|config| config.joins_midstream()),
+        );
         active.threads.handles.push(
             std::thread::Builder::new()
                 .name("plot".into())
