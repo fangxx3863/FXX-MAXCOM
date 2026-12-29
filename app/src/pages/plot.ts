@@ -164,6 +164,7 @@ export class PlotPage {
   private dirty = false;
   private structure = "";
   private rate = new RateMeter();
+  private measuringProtocol = false;
   /** 视口 / 冻结 / 模式变化时通知控件条（窗口下拉、冻结按钮、分包开关） */
   onViewChange: (() => void) | null = null;
   /** 点击信息栏的速率提示：采用为采样率 */
@@ -1043,9 +1044,15 @@ export class PlotPage {
     setText(this.liveBtn.querySelector("span"), pending ? t(key, { n: pending }) : t("plot.live"));
   }
 
-  private updateInfo(dto: PlotViewDto, changed: boolean) {
+  private updateInfo(raw: PlotViewDto, changed: boolean) {
+    const protocol = this.analysis.protocolInfo(this.held);
+    if (this.measuringProtocol !== !!protocol) {
+      this.rate.reset(); // 两个源的序号独立，跨源差值没有物理意义
+      this.measuringProtocol = !!protocol;
+    }
+    const dto = protocol ?? raw;
     const now = performance.now();
-    const seqs = dto.channels.reduce((a, c) => a + c.seq, 0);
+    const seqs = raw.channels.reduce((a, c) => a + c.seq, 0);
     if (!this.held && changed) this.rate.push(now, dto.package ? seqs : dto.head);
     // 冻结期间不再计数，显示冻结那一刻的速率
     const hz = this.rate.perSec(this.held ? undefined : now);

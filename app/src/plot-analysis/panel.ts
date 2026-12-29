@@ -255,6 +255,13 @@ export class AnalysisPanel {
     this.refresh();
   }
 
+  /** 顶栏的计数和速率取自正在显示的信号源。冻结时保留最后一次绘制的序号。 */
+  protocolInfo(held: boolean) {
+    if (!this.external) return null;
+    const head = held && this.last ? this.delivered : this.protocol.head;
+    return { head, first: Math.max(0, head - CAPACITY), package: false, skipped: 0 };
+  }
+
   appendSignals(values: Readonly<Record<string, number>>) {
     const fresh = this.protocol.head === 0;
     this.protocol.append(values);
