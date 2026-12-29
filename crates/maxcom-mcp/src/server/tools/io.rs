@@ -294,7 +294,7 @@ fn render_chunk(c: &IoChunk, format: &str) -> IoChunkView {
     }
 }
 
-fn hex_upper(bytes: &[u8]) -> String {
+pub(super) fn hex_upper(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 3);
     for (i, b) in bytes.iter().enumerate() {
         if i > 0 {
@@ -306,7 +306,7 @@ fn hex_upper(bytes: &[u8]) -> String {
 }
 
 /// 把 LLM 爱写的几种换行写法都归一成引擎认识的值（引擎对未知值静默不追加，容易误判为"没发出去"）
-fn normalize_newline(raw: &str) -> String {
+pub(super) fn normalize_newline(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "none" => "none".into(),
         "\\n" | "lf" | "n" => "\n".into(),

@@ -1545,6 +1545,7 @@ dependencies = [
  "axum",
  "maxcom-core",
  "maxcom-engine",
+ "regex",
  "rmcp",
  "schemars",
  "serde",
