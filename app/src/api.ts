@@ -3,6 +3,7 @@
 // 多会话：每个标签页持有独立 SessionApi（命令携带 session 参数）；
 // 事件全局订阅一次，负载带 session 标签，由 main.ts 路由到对应标签页。
 import { invoke } from "@tauri-apps/api/core";
+import type { Analysis, AnalysisApi } from "./plot-analysis/types";
 import { createCallQueue, type CallQueue } from "./callqueue";
 import { listen } from "@tauri-apps/api/event";
 import type { ResolvedLogFmt } from "./capture";
@@ -44,7 +45,7 @@ export interface SessionOptionsDto {
 }
 
 /** 单会话 API：每个标签页一个实例，全部命令自动携带 session 参数 */
-export interface SessionApi {
+export interface SessionApi extends AnalysisApi {
   listPorts(): Promise<PortInfo[]>;
   /** 开始连接（**立即返回**；过程与结果经 state 事件上报 connecting→connected|failed） */
   connect(config: ConnConfig, ssh?: SshOptions): Promise<void>;
@@ -130,6 +131,7 @@ function realApi(session: string): SessionApi {
     setPlotBuffer: (capacity) => invoke<void>("set_plot_buffer", { session, capacity }),
     plotSnapshot: (maxPoints) => invoke<PlotSnapshotDto>("plot_snapshot", { session, maxPoints }),
     plotView: (query) => invoke<PlotViewDto>("plot_view", { session, query }),
+    plotAnalysis: (query) => invoke<Analysis | null>("plot_analysis", { session, query }),
     plotHold: (on) => invoke<void>("plot_hold", { session, on }),
     plotClear: () => invoke<void>("plot_clear", { session }),
     plotSkipByte: () => invoke<void>("plot_skip_byte", { session }),

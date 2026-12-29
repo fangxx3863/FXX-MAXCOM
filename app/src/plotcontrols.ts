@@ -365,6 +365,7 @@ export class PlotControls {
       "plot.xstep": v("plot-xstep"),
       "plot.xunit": v("plot-xunit"),
       "plot.ch": this.page.channelSnapshot(),
+      "plot.analysis": this.page.analysis.snapshot(),
     };
   }
 
@@ -395,6 +396,7 @@ export class PlotControls {
     fill("plot-xstart", "xstart");
     fill("plot-xstep", "xstep");
     fill("plot-xunit", "xunit");
+    this.page.analysis.restore(g("analysis"));
     if (g("ch")) this.page.restoreChannels(g("ch"));
     if (g("span")) this.page.setSpan(Number(g("span")));
     if (g("view")) {

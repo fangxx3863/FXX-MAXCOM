@@ -12,6 +12,7 @@ use crossbeam_channel::{bounded, select, tick, Receiver, TryRecvError};
 use maxcom_core::bus::Bus;
 use maxcom_core::colorize::{ColorRule, ColorizeEngine};
 use maxcom_core::filter::FilterRule;
+use maxcom_core::plot::analysis;
 use maxcom_core::plot::buffer::{PlotCsvQuery, PlotViewDto, PlotViewQuery};
 use maxcom_core::stats::{StatsSnapshot, StatsTracker};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -306,6 +307,15 @@ impl SessionManager {
     /// 按视口取波形
     pub fn plot_view(&self, q: &PlotViewQuery) -> PlotViewDto {
         self.plot.lock().unwrap().view(q)
+    }
+
+    /// 只在锁内取当前窗口。FFT 和序列化不占用实时数据的写锁。
+    pub fn plot_analysis(
+        &self,
+        query: Option<analysis::Query>,
+    ) -> Result<Option<analysis::Analysis>, String> {
+        let samples = self.plot.lock().unwrap().analysis_samples(query)?;
+        Ok(samples.map(|s| s.analyze()).transpose()?)
     }
 
     /// 全分辨率导出 CSV，返回写入行数。锁内只取数，写盘在锁外，不耽误接收。

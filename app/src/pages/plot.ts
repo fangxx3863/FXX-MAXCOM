@@ -20,6 +20,8 @@ import {
 } from "../plotview";
 import { composePng, downloadBlob, getChartStyle, PAPER_CANVAS } from "./plotexport";
 import { cssVar } from "../cssvar";
+import { AnalysisPanel } from "../plot-analysis/panel";
+import type { AnalysisApi } from "../plot-analysis/types";
 
 export const CH_COLORS = ["#4da3ff", "#33cc70", "#ffb340", "#ff5544", "#c792ea", "#33d1d1", "#f7a8b8", "#a3e635"];
 
@@ -27,7 +29,7 @@ export type ViewMode = "waveform" | "bars" | "both";
 export type PlotLayout = "subplots" | "overlay";
 
 /** 绘图页用到的后端能力（SessionApi 的子集，便于测试替身） */
-export interface PlotApi {
+export interface PlotApi extends AnalysisApi {
   plotView(q: PlotViewQuery): Promise<PlotViewDto>;
   plotHold(on: boolean): Promise<void>;
   plotClear(): Promise<void>;
@@ -119,6 +121,7 @@ export function defaultChState(i: number): ChState {
 export class PlotPage {
   /** 视口（测试与控件只读访问） */
   readonly view = new Viewport();
+  readonly analysis: AnalysisPanel;
 
   private holder: HTMLElement;
   private barsEl: HTMLElement;
@@ -183,12 +186,14 @@ export class PlotPage {
     this.liveBtn = q<HTMLButtonElement>("#plot-live");
     this.empty = q("#plot-empty");
     this.measureEl = q("#plot-measure");
+    this.analysis = new AnalysisPanel(root, api, () => this.refresh());
 
     this.refreshPalette();
     // 主题切换只换颜色，不必重建图
     const themeOb = new MutationObserver(() => {
       this.refreshPalette();
       for (const c of this.charts) c.u.redraw(false);
+      this.analysis.repaint();
     });
     themeOb.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
@@ -208,6 +213,7 @@ export class PlotPage {
 
   /** 关闭标签页：全局监听与画布不释放，整页 DOM 都会被它们留住 */
   destroy() {
+    this.analysis.destroy();
     for (const f of this.cleanup.splice(0)) f();
     this.dropCharts();
     this.dto = null;
@@ -345,6 +351,11 @@ export class PlotPage {
     this.viewMoved(true);
   }
 
+  /** 解码后的协议数值在本页单独成流，保留原始链路波形。 */
+  appendSignals(signals: Readonly<Record<string, number>>) {
+    this.analysis.appendSignals(signals);
+  }
+
   async clear() {
     this.view.follow = true;
     this.setHeld(false);
@@ -352,6 +363,7 @@ export class PlotPage {
     this.rate.reset();
     await this.holdChain;
     await this.api.plotClear().catch(() => {});
+    this.analysis.clear();
     this.onViewChange?.();
     void this.refresh();
   }
@@ -372,11 +384,21 @@ export class PlotPage {
     if (this.busy || this.root.classList.contains("hidden")) return;
     this.busy = true;
     try {
-      const q = this.view.query(this.maxPoints(), this.held);
-      const key = JSON.stringify(q);
-      if (this.dto && key === this.lastKey) q.since = [this.dto.epoch, this.dto.rev];
-      const dto = await this.api.plotView(q);
-      this.receive(dto, key);
+      if (this.analysis.active) {
+        // 分析画布只需通道元数据；不要同时抽稀、传输、绘制不可见的时域波形。
+        const dto = await this.api.plotView({ last: 1, max_points: 0, held: this.held });
+        this.onStatus?.(dto);
+        this.updateInfo(dto, true);
+        await this.analysis.tick(dto, this.held);
+        this.lastKey = "";
+      } else {
+        const q = this.view.query(this.maxPoints(), this.held);
+        const key = JSON.stringify(q);
+        if (this.dto && key === this.lastKey) q.since = [this.dto.epoch, this.dto.rev];
+        const dto = await this.api.plotView(q);
+        this.receive(dto, key);
+        if (this.dto) await this.analysis.tick(this.dto, this.held);
+      }
     } catch {
       /* 会话未就绪：下个节拍再来 */
     } finally {
@@ -1216,6 +1238,7 @@ export class PlotPage {
     if (!this.root.offsetParent || e.ctrlKey || e.metaKey || e.altKey) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest?.("input, textarea, select, button, [contenteditable], .dd, .ctx-menu, .modal")) return;
+    if (this.analysis.active && e.key !== " ") return;
     const zoom = (f: number) => {
       this.view.zoom(f, 0.5);
       this.viewMoved(true);

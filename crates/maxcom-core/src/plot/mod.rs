@@ -5,8 +5,9 @@
 //! - [`store`]：绝对序号寻址的滚动缓冲与分包缓冲，min/max 分桶抽稀
 //! - [`buffer`]：以上三者的门面，引擎只与它打交道
 //!
-//! 频谱等运算由设备端完成后以「分包」发来（ADR-0025），本机只管画。
+//! [`analysis`] 可对逐点通道做本机分析。设备给出的整组频谱仍走分包路径（ADR-0025）。
 
+pub mod analysis;
 pub mod ascii;
 pub mod ascii_line;
 pub mod buffer;

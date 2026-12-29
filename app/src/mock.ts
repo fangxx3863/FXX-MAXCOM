@@ -12,6 +12,8 @@ import type { ColoredSegment } from "./types";
 import { LogCapture, downloadTextFile, type ResolvedLogFmt } from "./capture";
 import { t } from "./i18n";
 import { MockPlot } from "./mockplot";
+import { DemoAnalysis } from "./plot-analysis/demo";
+import type { AnalysisQuery } from "./plot-analysis/types";
 
 type Listener<T> = (payload: T) => void;
 
@@ -153,6 +155,10 @@ class MockBackend implements MockApi {
 
   /** 演示波形（回归脚本也用它推进数据，见 main.ts 的 __MAXCOM_PLOT_PROBE__） */
   readonly plot = new MockPlot();
+  private analysis = new DemoAnalysis();
+  async plotAnalysis(query: AnalysisQuery | null) {
+    return this.analysis.sample(this.plot, query);
+  }
   private captureBuf: number[] = [];
   private filters: Array<{ pattern: string; action: string; enabled: boolean }> = [];
 
