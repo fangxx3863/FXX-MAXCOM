@@ -2978,6 +2978,7 @@ dependencies = [
  "axum",
  "maxcom-core",
  "maxcom-engine",
+ "regex",
  "rmcp",
  "schemars 1.2.2",
  "serde",

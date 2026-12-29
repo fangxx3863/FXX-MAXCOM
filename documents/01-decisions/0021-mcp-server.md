@@ -58,11 +58,38 @@ AI 客户端通过 URL 接入。
 | 发现（只读） | `list_serial_ports`、`list_usb_devices`、`list_hid_devices`、`list_probes`、`list_chips`、`list_sessions`、`server_info` |
 | 会话状态（只读） | `get_session_status`、`get_stats`、`read_io`、`get_plot_snapshot`、`get_capture_state` |
 | 会话控制 | `connect`、`cancel_connect`、`disconnect`、`close_session`（标签页的会话只断开）、`send`、`set_dtr`、`set_rts`、`set_auto_reconnect`、`set_log_options`、`clear_log` |
+| 调试查询（只读） | `wait_for_pattern`、`get_plot_stats` |
+| 发送与应答 | `send_and_expect`、`modbus_request` |
 | 捕获 | `start_capture`、`save_capture`、`cancel_capture` |
 | 烧录 / 文件传输 | `flash_firmware`、`modem_transfer`、`cancel_modem_transfer` |
 
 **不纳入**：纯 UI 妆点（自动染色规则、行过滤规则、主题、绘图配色）。它们只影响界面观感，
 不改变数据或设备状态；放进工具面只会增加 LLM 的选择负担。
+
+### 闭环调试
+
+四个工具沿用已有会话寻址规则。它们不会创建会话、打开串口或主动重连。
+
+- `wait_for_pattern` 从调用时刻等待新的 RX 字节。传入 `since_seq` 时先检查该序号之后的环内数据，历史已丢失则返回错误。需要检查启动日志时，可用上次 `read_io` 返回的 `max_seq` 续读。
+- `send_and_expect` 接受与 `send` 相同的发送字段，先验证匹配式，再发送一次。以引擎写入前记录的 TX 为界，只检查这次发送之后的 RX，保留写入返回前到达的快速应答。
+- 两者都需要 `pattern`，`pattern_type` 可选 `regex`（默认）或 `hex`。匹配式最多 4096 字节。支持跨接收块匹配，最近 128 KiB 的连续 RX 始终保留，更长的正则跨度可能被滚动窗口截断。返回值中的 `start_byte`、`end_byte` 是相对本次 RX 起点从零开始的左闭右开字节位置。上下文同时给出 UTF-8 文本和 HEX，`context_bytes` 默认 512，最大 4096。未匹配时返回 `timed_out: true` 和末尾片段。
+- `get_plot_stats` 返回当前绘图缓冲的通道名、单位、有效样本数 `count`、均值 `mean`、总体标准差 `std`、极值 `min/max`、峰峰值 `peak_to_peak` 和最新有限值 `last`。沿用引擎在抽稀前计算的指标，空通道计数为零，其余指标为 null。
+- `modbus_request` 在已有链路收发 Modbus RTU 原始帧。指定 `unit`（1–247）、十进制 `function` 和零基 `address`。读 1/2（最多 2000 位）和 3/4（最多 125 个寄存器）用 `quantity`。写 5/6 用单个元素的 `values` 数组，写 15/16 最多 1968 位或 123 个寄存器，线圈值仅允许 0/1。应答校验从站、功能码、长度、CRC 和写回显。成功返回 `bits`、`registers` 或 `written`，设备异常返回 `exception_code`。校验失败或超时返回 `ok: false` 和 `error`。写操作会改变设备状态，必须确认站号和目标地址，且应关闭物理链路的本地回显，尤其是请求和响应相同的 5/6。
+- 等待应答的 `timeout_ms` 默认为 3000，上限 120000，0 表示仅检查已到达数据。发送工具在写入完成后开始计时，写超时由传输层控制。同一会话只允许一笔 `send_and_expect` 或 `modbus_request` 在途，不自动重发。普通发送和外部流量仍可能干扰设备应答，调试期间应避免其他发送源。
+
+以下是两个调用参数示例。
+
+```json
+{"text":"AT","newline":"crlf","pattern":"OK|ERROR","timeout_ms":1000}
+```
+
+```json
+{"unit":1,"function":3,"address":0,"quantity":2}
+```
+
+### 只读资源与排障模板
+
+`resources/list` 列出 `maxcom://active/status`（活动会话状态与统计）和 `maxcom://active/log`（最新 RX 文本，最多 16 KiB 原始字节）。`resources/read` 按请求时的活动页面取 JSON，不创建会话。日志只含 RX，仍可能包含设备回显或敏感信息。`prompts/list` 和 `prompts/get` 提供 `serial-garbled` 与 `boot-log` 两个只读诊断模板，读取模板不会触发设备操作。
 
 ### 架构落位：新增 `crates/maxcom-mcp`
 

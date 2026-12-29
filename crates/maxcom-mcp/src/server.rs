@@ -12,12 +12,12 @@
 //! 3. **只读工具与写入工具走不同的会话获取路径**：只读用 `session()`（拼错就报错），
 //!    写入用 `session_or_create()`（允许 AI 自建会话来开端口）。
 
+mod context;
 mod tools;
 
 use crate::backend::Backend;
 use maxcom_engine::session::SessionManager;
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::{tool_handler, ServerHandler};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -85,9 +85,6 @@ impl MaxcomMcp {
         }
     }
 }
-
-#[tool_handler(router = self.tool_router)]
-impl ServerHandler for MaxcomMcp {}
 
 /// 把阻塞型引擎调用丢到阻塞线程池（枚举串口/USB 可能耗时上百毫秒，烧录可达数十秒）
 async fn blocking<T, F>(f: F) -> Result<T, String>

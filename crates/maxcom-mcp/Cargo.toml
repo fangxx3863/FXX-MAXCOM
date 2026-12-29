@@ -11,6 +11,7 @@ maxcom-core = { path = "../maxcom-core" }
 maxcom-engine = { path = "../maxcom-engine", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
+regex = { workspace = true, optional = true }
 # MCP 官方 Rust SDK（服务端 + Streamable HTTP 传输）。重依赖，见下方 feature 说明。
 rmcp = { version = "3.5", default-features = false, features = [
     "server",
@@ -42,6 +43,7 @@ default = []
 # 由 app/src-tauri 的 desktop feature 打开，CI 另有专门步骤覆盖（见 rust.yml）。
 server = [
     "dep:rmcp",
+    "dep:regex",
     "dep:schemars",
     "dep:tokio",
     "dep:tokio-util",

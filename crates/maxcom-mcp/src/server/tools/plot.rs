@@ -1,5 +1,6 @@
 //! 读取绘图通道与波形快照。
 
+use super::session::SessionRef;
 use crate::server::{json, MaxcomMcp};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -32,5 +33,36 @@ impl MaxcomMcp {
         let (_id, mgr) = self.existing(p.session.as_deref())?;
         let max_points = p.max_points.unwrap_or(1000).clamp(1, 100_000) as usize;
         json(&mgr.plot_snapshot(max_points))
+    }
+
+    #[tool(
+        name = "get_plot_stats",
+        description = "取当前绘图缓冲区内每个通道的有效样本数 count、均值 mean、总体标准差 std、min/max、峰峰值 peak_to_peak 和最新有限值 last，不传回波形点。"
+    )]
+    pub async fn get_plot_stats(
+        &self,
+        Parameters(p): Parameters<SessionRef>,
+    ) -> Result<String, String> {
+        let (id, mgr) = self.existing(p.session.as_deref())?;
+        // metrics 在原始点上计算，与快照的抽稀点数无关。
+        let plot = mgr.plot_snapshot(2);
+        let channels:Vec<_>=(0..plot.channel_count).map(|index|{
+            let m=plot.metrics.get(index).and_then(Option::as_ref);
+            serde_json::json!({
+                "index":index,
+                "name":plot.channel_names.get(index).filter(|s|!s.is_empty()).cloned().unwrap_or_else(||format!("CH{}",index+1)),
+                "unit":plot.channel_units.get(index).map(String::as_str).unwrap_or(""),
+                "count":m.map_or(0,|m|m.count),
+                "mean":m.map(|m|m.mean),
+                "std":m.map(|m|m.std),
+                "min":m.map(|m|m.min),
+                "max":m.map(|m|m.max),
+                "peak_to_peak":m.map(|m|m.peak_to_peak),
+                "last":m.map(|m|m.last),
+            })
+        }).collect();
+        json(
+            &serde_json::json!({"session":id,"total_points":plot.total_points,"channels":channels}),
+        )
     }
 }
