@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" width="360" height="200" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <text x="180" y="17" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#64748b" text-anchor="middle">Bridged-T Attenuator (Z0)</text>
+  <line x1="86" y1="98" x2="86" y2="56" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 86 56 L 159.0 56 L 162.5 49.5 L 169.5 62.5 L 176.5 49.5 L 183.5 62.5 L 190.5 49.5 L 197.5 62.5 L 201.0 56 L 274 56" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="180.0" y="44" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="middle">R1</text>
+  <line x1="274" y1="56" x2="274" y2="98" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="48" y1="98" x2="86" y2="98" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 86 98 L 112.0 98 L 115.5 91.5 L 122.5 104.5 L 129.5 91.5 L 136.5 104.5 L 143.5 91.5 L 150.5 104.5 L 154.0 98 L 180 98" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="133.0" y="118" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">Z0</text>
+  <path d="M 180 98 L 206.0 98 L 209.5 91.5 L 216.5 104.5 L 223.5 91.5 L 230.5 104.5 L 237.5 91.5 L 244.5 104.5 L 248.0 98 L 274 98" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="227.0" y="118" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">Z0</text>
+  <line x1="274" y1="98" x2="312" y2="98" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 180 98 L 180 111.0 L 173.5 114.3 L 186.5 121.0 L 173.5 127.7 L 186.5 134.3 L 173.5 141.0 L 186.5 147.7 L 180 151.0 L 180 164" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="193" y="135.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="start">R2</text>
+  <line x1="48" y1="164" x2="312" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="86" cy="98" r="3.2" fill="#1e293b"/>
+  <circle cx="180" cy="98" r="3.2" fill="#1e293b"/>
+  <circle cx="274" cy="98" r="3.2" fill="#1e293b"/>
+  <circle cx="180" cy="164" r="3.2" fill="#1e293b"/>
+  <circle cx="48" cy="98" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="39" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="end">IN</text>
+  <circle cx="48" cy="164" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <circle cx="312" cy="98" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="321" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="start">OUT</text>
+  <circle cx="312" cy="164" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <line x1="180" y1="164" x2="180" y2="173" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="170" y1="173" x2="190" y2="173" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="173.5" y1="177.5" x2="186.5" y2="177.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="177" y1="182" x2="183" y2="182" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+</svg>
