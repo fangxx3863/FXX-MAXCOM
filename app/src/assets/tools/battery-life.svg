@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" width="360" height="200" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <text x="180" y="22" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#64748b" text-anchor="middle">Battery Life Model</text>
+  <rect x="44" y="64" width="84" height="74" rx="8" fill="#dcfce7" stroke="#15803d" stroke-width="2.2"/>
+  <rect x="128" y="86" width="8" height="30" rx="2" fill="#15803d"/>
+  <rect x="52" y="72" width="48" height="58" rx="4" fill="#15803d" opacity="0.25"/>
+  <text x="86" y="98" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="800" fill="#15803d" text-anchor="middle">C</text>
+  <text x="86" y="117" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="600" fill="#15803d" text-anchor="middle">(mAh)</text>
+  <line x1="146" y1="101" x2="222" y2="101" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <text x="184" y="90" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#2563eb" text-anchor="middle">I (mA)</text>
+  <rect x="230" y="68" width="88" height="66" rx="8" fill="#f1f5f9" stroke="#1e293b" stroke-width="2"/>
+  <text x="274" y="98" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" fill="#1e293b" text-anchor="middle">Load</text>
+  <text x="274" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="middle">T = C / I</text>
+  <text x="180" y="174" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="600" fill="#64748b" text-anchor="middle">Ideal Runtime  T (h) = Capacity (mAh) / Current (mA)</text>
+</svg>

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" width="360" height="200" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <text x="180" y="22" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#64748b" text-anchor="middle">T Attenuator (Z0)</text>
+  <path d="M 48 66 L 93.0 66 L 96.5 59.5 L 103.5 72.5 L 110.5 59.5 L 117.5 72.5 L 124.5 59.5 L 131.5 72.5 L 135.0 66 L 180 66" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="114.0" y="54" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">R1</text>
+  <path d="M 180 66 L 225.0 66 L 228.5 59.5 L 235.5 72.5 L 242.5 59.5 L 249.5 72.5 L 256.5 59.5 L 263.5 72.5 L 267.0 66 L 312 66" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="246.0" y="54" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">R1</text>
+  <path d="M 180 66 L 180 90.0 L 173.5 93.3 L 186.5 100.0 L 173.5 106.7 L 186.5 113.3 L 173.5 120.0 L 186.5 126.7 L 180 130.0 L 180 154" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="193" y="114.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="start">R2</text>
+  <line x1="48" y1="154" x2="312" y2="154" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="180" cy="66" r="3.2" fill="#1e293b"/>
+  <circle cx="180" cy="154" r="3.2" fill="#1e293b"/>
+  <circle cx="48" cy="66" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="39" y="70" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="end">IN</text>
+  <circle cx="48" cy="154" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <circle cx="312" cy="66" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="321" y="70" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="start">OUT</text>
+  <circle cx="312" cy="154" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <line x1="180" y1="154" x2="180" y2="163" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="170" y1="163" x2="190" y2="163" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="173.5" y1="167.5" x2="186.5" y2="167.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="177" y1="172" x2="183" y2="172" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <text x="48" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#64748b" text-anchor="middle">Z0</text>
+  <text x="312" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#64748b" text-anchor="middle">Z0</text>
+</svg>

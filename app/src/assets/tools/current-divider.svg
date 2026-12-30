@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" width="360" height="200" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <text x="180" y="18" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#64748b" text-anchor="middle">Current Divider</text>
+  <circle cx="58" cy="106" r="18" fill="#f1f5f9" stroke="#dc2626" stroke-width="2"/>
+  <line x1="58" y1="116" x2="58" y2="96" stroke="#dc2626" stroke-width="2" stroke-linecap="round" marker-end="url(#arr-red)"/>
+  <text x="32" y="110" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="700" fill="#dc2626" text-anchor="end" font-style="italic">I</text>
+  <line x1="58" y1="88" x2="58" y2="44" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="58" y1="124" x2="58" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="58" y1="44" x2="296" y2="44" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="58" y1="164" x2="296" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="80" y1="44" x2="108" y2="44" stroke="#dc2626" stroke-width="2" stroke-linecap="round" marker-end="url(#arr-red)"/>
+  <text x="94" y="35" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#dc2626" text-anchor="middle" font-style="italic">I</text>
+  <circle cx="144" cy="44" r="3.2" fill="#1e293b"/>
+  <circle cx="144" cy="164" r="3.2" fill="#1e293b"/>
+  <line x1="144" y1="44" x2="144" y2="72" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <text x="133" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="10" font-weight="700" fill="#2563eb" text-anchor="end">I1</text>
+  <path d="M 144 74 L 144 95.0 L 137.5 98.3 L 150.5 105.0 L 137.5 111.7 L 150.5 118.3 L 137.5 125.0 L 150.5 131.7 L 144 135.0 L 144 156" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="157" y="119.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="start">R1</text>
+  <line x1="144" y1="156" x2="144" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="216" cy="44" r="3.2" fill="#1e293b"/>
+  <circle cx="216" cy="164" r="3.2" fill="#1e293b"/>
+  <line x1="216" y1="44" x2="216" y2="72" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <text x="205" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="10" font-weight="700" fill="#2563eb" text-anchor="end">I2</text>
+  <path d="M 216 74 L 216 95.0 L 209.5 98.3 L 222.5 105.0 L 209.5 111.7 L 222.5 118.3 L 209.5 125.0 L 222.5 131.7 L 216 135.0 L 216 156" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="229" y="119.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="start">R2</text>
+  <line x1="216" y1="156" x2="216" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <text x="256" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#64748b" text-anchor="middle">...</text>
+  <line x1="296" y1="44" x2="296" y2="72" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <text x="285" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="10" font-weight="700" fill="#2563eb" text-anchor="end">In</text>
+  <path d="M 296 74 L 296 95.0 L 289.5 98.3 L 302.5 105.0 L 289.5 111.7 L 302.5 118.3 L 289.5 125.0 L 302.5 131.7 L 296 135.0 L 296 156" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="309" y="119.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="start">Rn</text>
+  <line x1="296" y1="156" x2="296" y2="164" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="180" y1="164" x2="180" y2="173" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="170" y1="173" x2="190" y2="173" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="173.5" y1="177.5" x2="186.5" y2="177.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="177" y1="182" x2="183" y2="182" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="180" cy="164" r="3.2" fill="#1e293b"/>
+</svg>

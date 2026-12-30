@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 210" width="390" height="210" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <line x1="68" y1="22" x2="232" y2="22" stroke="#dc2626" stroke-width="2" stroke-linecap="round"/>
+  <text x="58" y="26" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#dc2626" text-anchor="end">VCC</text>
+  <rect x="122" y="54" width="144" height="104" rx="6" fill="#f1f5f9" stroke="#1e293b" stroke-width="2"/>
+  <text x="194" y="102" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="800" fill="#1e293b" text-anchor="middle">NE555</text>
+  <text x="194" y="118" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="9.5" font-weight="600" fill="#64748b" text-anchor="middle">Monostable</text>
+  <text x="162" y="67" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="middle">8 VCC</text>
+  <text x="226" y="67" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="middle">4 RST</text>
+  <text x="128" y="84" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="start">7 DIS</text>
+  <text x="128" y="109" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="start">6 THR</text>
+  <text x="128" y="134" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="start">2 TRG</text>
+  <text x="260" y="99" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="700" fill="#2563eb" text-anchor="end">3 OUT</text>
+  <text x="260" y="134" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="end">5 CTL</text>
+  <text x="194" y="152" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="8.5" font-weight="600" fill="#64748b" text-anchor="middle">1 GND</text>
+  <line x1="162" y1="22" x2="162" y2="54" stroke="#dc2626" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="226" y1="22" x2="226" y2="54" stroke="#dc2626" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="162" cy="22" r="2.8" fill="#dc2626"/>
+  <circle cx="226" cy="22" r="2.8" fill="#dc2626"/>
+  <line x1="84" y1="22" x2="84" y2="34" stroke="#dc2626" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="84" cy="22" r="2.8" fill="#dc2626"/>
+  <path d="M 84 34 L 84 43.0 L 77.5 46.3 L 90.5 53.0 L 77.5 59.7 L 90.5 66.3 L 77.5 73.0 L 90.5 79.7 L 84 83.0 L 84 92" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="71" y="67.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="end">R1</text>
+  <line x1="84" y1="92" x2="84" y2="118" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="84" y1="118" x2="84" y2="141.8" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="73" y1="141.8" x2="95" y2="141.8" stroke="#1e293b" stroke-width="2.3" stroke-linecap="round"/>
+  <line x1="73" y1="150.2" x2="95" y2="150.2" stroke="#1e293b" stroke-width="2.3" stroke-linecap="round"/>
+  <line x1="84" y1="150.2" x2="84" y2="174" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <text x="68" y="150.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="end">C1</text>
+  <line x1="84" y1="174" x2="84" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="74" y1="183" x2="94" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="77.5" y1="187.5" x2="90.5" y2="187.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="81" y1="192" x2="87" y2="192" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="84" y1="81" x2="122" y2="81" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="84" y1="106" x2="122" y2="106" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="84" cy="81" r="3.2" fill="#1e293b"/>
+  <circle cx="84" cy="106" r="3.2" fill="#1e293b"/>
+  <line x1="34" y1="131" x2="122" y2="131" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="34" cy="131" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="34" y="122" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="middle">TRIG</text>
+  <line x1="194" y1="158" x2="194" y2="174" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="194" y1="174" x2="194" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="184" y1="183" x2="204" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="187.5" y1="187.5" x2="200.5" y2="187.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="191" y1="192" x2="197" y2="192" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="266" y1="131" x2="294" y2="131" stroke="#64748b" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="294" y1="131" x2="294" y2="148.3" stroke="#64748b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="283" y1="148.3" x2="305" y2="148.3" stroke="#64748b" stroke-width="2.3" stroke-linecap="round"/>
+  <line x1="283" y1="156.7" x2="305" y2="156.7" stroke="#64748b" stroke-width="2.3" stroke-linecap="round"/>
+  <line x1="294" y1="156.7" x2="294" y2="174" stroke="#64748b" stroke-width="2" stroke-linecap="round"/>
+  <text x="310" y="156.5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#64748b" text-anchor="start">10nF</text>
+  <line x1="294" y1="174" x2="294" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="284" y1="183" x2="304" y2="183" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="287.5" y1="187.5" x2="300.5" y2="187.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="291" y1="192" x2="297" y2="192" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="266" y1="96" x2="306" y2="96" stroke="#2563eb" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="306" cy="96" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="306" y="87" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="middle">OUT</text>
+  <path d="M 318 106 L 328 106 L 328 84 L 358 84 L 358 106 L 372 106" stroke="#2563eb" stroke-width="2" fill="none" stroke-linejoin="round"/>
+  <text x="343" y="77" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#2563eb" text-anchor="middle" font-style="italic">T</text>
+</svg>

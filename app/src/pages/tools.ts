@@ -83,7 +83,7 @@ export class ToolsPage {
           <div class="tools-title-line"><span class="tool-icon">${icon(def.icon)}</span><h3>${esc(tTitle(def.id))}</h3></div>
           <p>${esc(tDesc(def.id))}</p>
         </div>
-        ${diag ? `<div class="tools-diagram"><img class="tool-diagram" src="${diag}" alt="${esc(tTitle(def.id))} ${t("tools.diagramAlt")}" /></div>` : ""}
+        ${diag ? `<div class="tools-diagram" data-tool-diagram="${id}"><img class="tool-diagram" src="${diag}" alt="${esc(tTitle(def.id))} ${t("tools.diagramAlt")}" /></div>` : ""}
         <div class="tools-detail-body" id="tools-host"></div>
       </div>`;
     this.q("#tools-back").addEventListener("click", () => this.renderCatalog());

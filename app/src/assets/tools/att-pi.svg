@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" width="360" height="200" fill="none">
+  <defs>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#1e293b"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1 2 L8.5 5 L1 8 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <text x="180" y="22" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" fill="#64748b" text-anchor="middle">Pi Attenuator (Z0)</text>
+  <line x1="48" y1="66" x2="112" y2="66" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 112 66 L 159.0 66 L 162.5 59.5 L 169.5 72.5 L 176.5 59.5 L 183.5 72.5 L 190.5 59.5 L 197.5 72.5 L 201.0 66 L 248 66" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="180.0" y="54" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">R2</text>
+  <line x1="248" y1="66" x2="312" y2="66" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 112 66 L 112 90.0 L 105.5 93.3 L 118.5 100.0 L 105.5 106.7 L 118.5 113.3 L 105.5 120.0 L 118.5 126.7 L 112 130.0 L 112 154" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="99" y="114.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="end">R1</text>
+  <path d="M 248 66 L 248 90.0 L 241.5 93.3 L 254.5 100.0 L 241.5 106.7 L 254.5 113.3 L 241.5 120.0 L 254.5 126.7 L 248 130.0 L 248 154" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="261" y="114.0" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="start">R1</text>
+  <line x1="48" y1="154" x2="312" y2="154" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="112" cy="66" r="3.2" fill="#1e293b"/>
+  <circle cx="248" cy="66" r="3.2" fill="#1e293b"/>
+  <circle cx="112" cy="154" r="3.2" fill="#1e293b"/>
+  <circle cx="248" cy="154" r="3.2" fill="#1e293b"/>
+  <circle cx="48" cy="66" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="39" y="70" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="end">IN</text>
+  <circle cx="48" cy="154" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <circle cx="312" cy="66" r="3.6" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="321" y="70" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" fill="#2563eb" text-anchor="start">OUT</text>
+  <circle cx="312" cy="154" r="3.6" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <line x1="180" y1="154" x2="180" y2="163" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="170" y1="163" x2="190" y2="163" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
+  <line x1="173.5" y1="167.5" x2="186.5" y2="167.5" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="177" y1="172" x2="183" y2="172" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="180" cy="154" r="3.2" fill="#1e293b"/>
+  <text x="48" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#64748b" text-anchor="middle">Z0</text>
+  <text x="312" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#64748b" text-anchor="middle">Z0</text>
+</svg>
