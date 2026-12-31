@@ -45,9 +45,12 @@ desktop = [
     "dep:maxcom-mcp",
     "maxcom-mcp/server",
 ]
-# 移动端（Android/iOS）：串口枚举/RTT 不可用，仅网络传输
+# Android 串口由原生 USB Host 驱动提供，不引入桌面 serialport / probe-rs。
 mobile = []
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = [

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 安卓原生补丁：在 `npx tauri android init --ci` 生成的原生工程上就地打补丁。
-# 解决三个只能在原生侧修复的问题（桌面端不受影响 —— 本脚本仅作用于安卓工程）：
+# 仅作用于安卓工程：
 #   1. 状态栏遮挡顶部功能键  -> 用固定 MainActivity.kt（挂 WindowInsets 监听把内容推回安全区）
 #   2. 键盘弹起不缩小文字区  -> AndroidManifest <activity> 加 windowSoftInputMode="adjustResize"
 #   3. APK 未签名            -> app/build.gradle.kts 的 release buildType 加 signingConfig
+#   4. USB 串口              -> 驱动、JNI 桥与可选 USB Host 能力
 #
 # 用法：cd app && bash scripts/android-native-patch.sh
 # （CI 中在 `npx tauri android init --ci` 之后、`npx tauri android build --apk` 之前执行）
@@ -23,7 +24,7 @@ done
 if [ -z "$PY" ]; then echo "错误：未找到可用的 python（python3/python）"; exit 1; fi
 echo ">> 使用解释器: $PY"
 
-echo "== 安卓原生补丁：(1/3) 状态栏遮挡 -> 固定 MainActivity.kt（WindowInsets 安全区） =="
+echo "== 安卓原生补丁：(1/4) 状态栏遮挡 -> 固定 MainActivity.kt（WindowInsets 安全区） =="
 MAIN_ACT="$(find "$GEN" -name "MainActivity.kt" -print -quit)"
 echo "   MainActivity: ${MAIN_ACT:-未找到}"
 if [ -n "$MAIN_ACT" ]; then
@@ -34,7 +35,7 @@ else
   exit 1
 fi
 
-echo "== 安卓原生补丁：(2/3) 键盘 resize -> 加 windowSoftInputMode =="
+echo "== 安卓原生补丁：(2/4) 键盘 resize -> 加 windowSoftInputMode =="
 MANIFEST="$(find "$GEN" -path "*/app/src/main/AndroidManifest.xml" -print -quit)"
 echo "   Manifest: ${MANIFEST:-未找到}"
 if [ -n "$MANIFEST" ]; then
@@ -42,6 +43,11 @@ if [ -n "$MANIFEST" ]; then
 import re, sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
+if "android.hardware.usb.host" not in s:
+    s, count = re.subn(r"(<manifest\b[^>]*>)", r'\1\n    <uses-feature android:name="android.hardware.usb.host" android:required="false" />', s, count=1)
+    if not count:
+        raise SystemExit("错误：未找到 AndroidManifest 的根元素")
+    open(p, "w", encoding="utf-8").write(s)
 if "windowSoftInputMode" in s:
     print("   已含 windowSoftInputMode，跳过")
 else:
@@ -62,7 +68,7 @@ else
   exit 1
 fi
 
-echo "== 安卓原生补丁：(3/3) 签名 -> release 加 signingConfig =="
+echo "== 安卓原生补丁：(3/4) 签名 -> release 加 signingConfig =="
 GRADLE="$(find "$GEN" -path "*/app/build.gradle.kts" -print -quit)"
 echo "   Gradle: ${GRADLE:-未找到}"
 if [ -n "$GRADLE" ]; then
@@ -92,6 +98,29 @@ PY
 else
   echo "错误：未找到 app/build.gradle.kts，无法应用 APK 签名" >&2
   exit 1
+fi
+
+echo "== 安卓原生补丁：(4/4) USB 串口 =="
+JAVA_DIR="$(dirname "$MANIFEST")/java/fun/fangxx/maxcom"
+mkdir -p "$JAVA_DIR"
+cp "$SCRIPT_DIR/android/UsbSerial.java" "$JAVA_DIR/"
+if ! grep -q 'com.github.mik3y:usb-serial-for-android:' "$GRADLE"; then
+  cat >> "$GRADLE" <<'KTS'
+
+repositories {
+    maven("https://jitpack.io") {
+        content { includeGroup("com.github.mik3y") }
+    }
+}
+dependencies {
+    // 3.12.0 的驱动是纯 Java，但其 POM 会引入 Kotlin 2.2 和 annotation 1.10。
+    // 仅排除此依赖边，由 Tauri 工程选择与自身 Kotlin 编译器兼容的版本。
+    implementation("com.github.mik3y:usb-serial-for-android:3.12.0") {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+        exclude(group = "androidx.annotation", module = "annotation")
+    }
+}
+KTS
 fi
 
 echo "== 安卓原生补丁完成 =="
