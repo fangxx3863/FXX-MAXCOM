@@ -853,9 +853,11 @@ mark.find-mark {
    （需与 pages/terminal.ts 的 theme.background 保持一致） */
 #page-terminal .term-host,
 #page-terminal .xterm-viewport { background-color: var(--bg); }
-/* 终端页常驻查找条：贴在工具条右端（左侧只有「本地回显/清屏」，本就空着）。
-   常驻可见、无快捷键、不占额外垂直空间，也不遮挡终端内容。
+/* 终端页常驻查找条：贴在工具条右端，窄窗自动换行。
    注意：Ctrl+F 仍原样发给远端，网页侧不拦截。 */
+@media (max-width: 620px) {
+  .term-bar { column-gap: 6px; }
+}
 #term-find {
   margin-left: auto;           /* 推到最右，把左侧控件留在原地 */
   display: flex; align-items: center; gap: var(--sp-1); min-width: 0;

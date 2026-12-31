@@ -37,6 +37,7 @@ import { clampInput } from "../numinput";
 import type { terminalTheme } from "../theme";
 import { viewH, viewW } from "../viewport";
 import { TerminalPage } from "../pages/terminal";
+import { receiveEncodings } from "../terminal-decoder";
 import { LogViewPage } from "../pages/logview";
 import { PlotPage } from "../pages/plot";
 import { PlotControls } from "../plotcontrols";
@@ -362,13 +363,7 @@ export class SessionApp {
     this.q("#ts-mode-dd").replaceWith(this.tsModeDd.el);
 
     this.encodingDd = createDropdown({
-      items: [
-        { value: "auto", label: t("encoding.auto") },
-        { value: "utf-8", label: "UTF-8" },
-        { value: "gbk", label: "GBK" },
-        { value: "gb2312", label: "GB2312" },
-        { value: "latin-1", label: "Latin-1" },
-      ],
+      items: receiveEncodings(),
       value: "auto",
       onChange: () => this.applyLogOptions(),
     });
@@ -1127,6 +1122,11 @@ export class SessionApp {
   // ── 页面构建与切换 ──
   private wirePages(rules0: Partial<RulesSnapshot>) {
     this.terminalPage = new TerminalPage(this.q("#page-terminal"), this.api, (msg) => this.setHint(msg));
+    this.terminalPage.bindEncoding(this.id, this.encodingDd.value, (value) => {
+      this.encodingDd.setValue(value);
+      this.applyLogOptions();
+      this.host.markSnapDirty();
+    });
     this.logViewPage = new LogViewPage(this.q("#log-view"), {
       autoscroll: this.q<HTMLInputElement>("#autoscroll"),
       getTsMode: () => this.tsModeDd.value,
@@ -1434,6 +1434,7 @@ export class SessionApp {
   }
 
   applyLogOptions() {
+    this.terminalPage.setEncoding(this.encodingDd.value);
     void this.api
       .setLogOptions({
         idle_timeout_ms: clampInput(this.q("#idle-timeout"), 10),
@@ -1451,6 +1452,7 @@ export class SessionApp {
     this.tsModeDd.setValue(o.log.timestamp_mode);
     if (reformat) this.logViewPage.setTsMode(); // 与用户自己改时一样，已有的行也换格式
     this.encodingDd.setValue(o.log.encoding);
+    this.terminalPage.setEncoding(this.encodingDd.value);
     // HEX 显示期间只能超时分包：AI 选的换行分包先记下，关掉 HEX 后生效。
     // 传来的是整份选项，「超时分包」多半只是眼下强制的那个，不能当成新的选择
     const held = this.hexPreSplit !== null && o.log.split_mode !== "timeout";

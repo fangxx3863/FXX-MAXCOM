@@ -442,11 +442,13 @@ export async function checkPatterns(patterns: string[]): Promise<boolean[]> {
 const popupPrefix = (session: string, type: "terminal" | "logview") => `popup-${session}-${type}-`;
 
 /** 置顶弹出接收窗口（win11 任务管理器双击弹出风格）：独立置顶小窗实时显示该会话接收区。建不出窗口时抛错 */
-export async function openPopupWindow(session: string, type: "terminal" | "logview", onClosed: () => void): Promise<void> {
+export async function openPopupWindow(
+  session: string, type: "terminal" | "logview", onClosed: () => void, encoding: string,
+): Promise<void> {
   if (!IS_TAURI) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const win = new WebviewWindow(popupPrefix(session, type) + Date.now().toString(36), {
-    url: `popup.html?session=${session}&type=${type}`,
+    url: `popup.html?${new URLSearchParams({ session, type, encoding })}`,
     title: t(type === "terminal" ? "popup.title.terminal" : "popup.title.logview"),
     width: 520,
     height: 360,

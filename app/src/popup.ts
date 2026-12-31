@@ -63,10 +63,14 @@ if (!session) {
   if (type === "terminal") {
     // 终端：完整 xterm 面板（可读可发），实时镜像该会话原始流
     const term = new TerminalPage(root, api);
+    term.bindEncoding(session, qs.get("encoding") ?? "auto");
     let peer: string | undefined;
+    let replay = false;
     onState((e) => {
       if (e.session !== session) return;
       const next = e.state.tcp_peer;
+      if (!e.state.connected || replay !== (e.state.kind === "replay")) term.resetDecoder();
+      replay = e.state.kind === "replay";
       if (next !== peer) {
         resetWrites(session);
         term.clear();

@@ -1190,6 +1190,7 @@ export const en = {
   "ctx.exportCsvView": "Export visible range as CSV",
   "ctx.exportCsv.ch": "CH{n} buffer data",
 
+  "term.encoding": "Receive encoding (shared with Log View)",
   "term.localEcho": "Local echo",
   "term.clear": "Clear",
 

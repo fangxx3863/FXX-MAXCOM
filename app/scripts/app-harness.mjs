@@ -18,7 +18,7 @@ const ROOT = join(process.cwd(), "dist");
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 
 /** 页内假后端。window.__ENG：ports/probes/usb/hid 列表、delay（各命令耗时）、calls、sess、emit() */
-function fakeTauri() {
+export function fakeTauri() {
   const cbs = new Map(), listeners = new Map();
   let id = 0;
   const E = (window.__ENG = {
