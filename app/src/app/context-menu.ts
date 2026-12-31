@@ -94,9 +94,9 @@ export function wireContextMenu() {
         label: t("ctx.popupReceive"),
         hint: t("ctx.popupReceive.hint"),
         action: () =>
-          void openPopupWindow(S.id, S.currentPage === "terminal" ? "terminal" : "logview", () => void S.reclaimPty()).catch(
-            (e) => S.setHint(t("ctx.popupReceive.fail", { e })),
-          ),
+          void openPopupWindow(
+            S.id, S.currentPage === "terminal" ? "terminal" : "logview", () => void S.reclaimPty(), S.encodingDd.value,
+          ).catch((e) => S.setHint(t("ctx.popupReceive.fail", { e }))),
       });
     }
     openContextMenu(items, me.clientX, me.clientY);

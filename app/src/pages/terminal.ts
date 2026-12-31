@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { SearchAddon } from "@xterm/addon-search";
 import type { SessionApi } from "../api";
 import { t } from "../i18n";
+import { receiveEncodings, TerminalDecoder } from "../terminal-decoder";
 import { iconEl, iconText, type IconName } from "../icons";
 import { cssVar } from "../cssvar";
 import type { TerminalTheme } from "../theme";
@@ -32,6 +33,9 @@ export class TerminalPage {
     // updateResults 之后、fireResults 之前 → 表现为「搜索永远无命中、计数不刷新」。
     allowProposedApi: true,
   });
+  private decoder = new TerminalDecoder();
+  private encoding = document.createElement("select");
+  private encodingChannel?: BroadcastChannel;
   private fit = new FitAddon();
   private search = new SearchAddon();
   private off = new AbortController(); // window 上的监听，关闭标签页时一起摘掉
@@ -77,7 +81,7 @@ export class TerminalPage {
         .catch((e) => this.onSendError?.(t("log.send.error", { e })));
     });
 
-    // 工具条：本地回显 / 清屏
+    // 工具条：本地回显 / 清屏 / 接收编码
     const bar = document.createElement("div");
     bar.className = "term-bar";
     const echoLabel = document.createElement("label");
@@ -92,7 +96,14 @@ export class TerminalPage {
     clearBtn.append(...iconText("trash", t("term.clear")));
     clearBtn.addEventListener("click", () => this.clear());
 
-    // 常驻查找条：放在工具条右侧的空白区（左侧只有「本地回显 / 清屏」，本就空着），
+    const encodingLabel = document.createElement("label");
+    encodingLabel.className = "ctl";
+    this.encoding.className = "term-encoding";
+    this.encoding.title = t("term.encoding");
+    for (const { value, label } of receiveEncodings()) this.encoding.add(new Option(label, value));
+    encodingLabel.append(t("log.encoding"), this.encoding);
+
+    // 常驻查找条：放在工具条右侧的空白区，
     // 不占额外垂直空间、不需要任何快捷键触发。
     //
     // 为什么不接 Ctrl+F：终端是直通远端的。远端 shell 里 Ctrl+F 有真实用途
@@ -124,7 +135,7 @@ export class TerminalPage {
     const nextBtn = mkBtn("term-find-next", "arrow-down", t("find.next"));
     const clearBtn2 = mkBtn("term-find-clear", "close", t("find.clear"));
     findWrap.append(findInput, findCount, prevBtn, nextBtn, clearBtn2);
-    bar.append(echoLabel, clearBtn, findWrap);
+    bar.append(echoLabel, clearBtn, encodingLabel, findWrap);
     el.prepend(bar);
 
     this.findInput = findInput;
@@ -173,9 +184,54 @@ export class TerminalPage {
     window.addEventListener("resize", () => this.fit.fit(), { signal: this.off.signal });
   }
 
+  // 主窗持有会话设置。弹窗先用创建时的值，再向主窗核对，补上创建期间的切换。
+  bindEncoding(session: string, initial: string, onChange?: (value: string) => void) {
+    this.setEncoding(initial);
+    const channel = typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("maxcom.encoding." + session);
+    this.encoding.onchange = () => {
+      const value = this.encoding.value;
+      this.setEncoding(value);
+      if (onChange) onChange(value);
+      else channel?.postMessage({ request: value });
+    };
+    if (!channel) return;
+    if (onChange) {
+      this.encodingChannel = channel;
+      // 由主窗统一确认最终值，避免弹窗刚打开时旧快照覆盖用户的新选择。
+      channel.onmessage = ({ data }) => {
+        if (!data || typeof data !== "object" || !("request" in data)) return;
+        const value = data.request;
+        if (typeof value === "string" && this.updateEncoding(value)) onChange(value);
+        channel.postMessage(this.decoder.encoding);
+      };
+    } else {
+      window.addEventListener("pagehide", () => channel.close(), { once: true });
+      channel.onmessage = ({ data }) => {
+        if (typeof data === "string") this.updateEncoding(data);
+      };
+      channel.postMessage({ request: null });
+    }
+  }
+
+  private updateEncoding(value: string): boolean {
+    if (value === this.decoder.encoding || !receiveEncodings().some((item) => item.value === value)) return false;
+    this.decoder = new TerminalDecoder(value);
+    this.encoding.value = value;
+    return true;
+  }
+
+  setEncoding(value: string) {
+    if (this.updateEncoding(value)) this.encodingChannel?.postMessage(value);
+  }
+
+  resetDecoder() {
+    this.decoder.reset();
+  }
+
   /** 关闭标签页：释放 xterm 与全局监听，否则整页 DOM 和滚动缓冲都被它们留住 */
   dispose() {
     this.off.abort();
+    this.encodingChannel?.close();
     this.ro.disconnect();
     this.term.dispose();
   }
@@ -183,8 +239,14 @@ export class TerminalPage {
   /** 原始字节流入终端渲染（main 的事件路由按 session 分发）；解析完才算完成。skipped = 这之前跳过的字节数 */
   feed(bytes: Uint8Array, skipped = 0): Promise<void> {
     // 可能断在转义序列中间：先取消它（CAN）并复位颜色，再注明
-    if (skipped) this.term.write(`\x18\x1b[0m\r\n\x1b[2m${t("term.skipped", { n: skipped.toLocaleString("en-US") })}\x1b[0m\r\n`);
-    return new Promise((done) => this.term.write(bytes, done));
+    let text = "";
+    if (skipped) {
+      this.resetDecoder();
+      text = `\x18\x1b[0m\r\n\x1b[2m${t("term.skipped", { n: skipped.toLocaleString("en-US") })}\x1b[0m\r\n`;
+    }
+    text += this.decoder.decode(bytes);
+    // 只有半个字符时没有渲染任务，也要及时确认这批原始字节。
+    return text ? new Promise((done) => this.term.write(text, done)) : Promise.resolve();
   }
 
   writeln(s: string) {
@@ -235,6 +297,7 @@ export class TerminalPage {
 
   clear() {
     // reset 连滚动缓冲一起清（clear() 只清视口上方，用户感知为'没清掉'）
+    this.resetDecoder();
     this.term.reset();
   }
 

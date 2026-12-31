@@ -1215,6 +1215,7 @@ export const zh = {
   "ctx.exportCsv.ch": "CH{n} 缓冲数据",
 
   // ── 终端页 ──
+  "term.encoding": "接收编码（与收发页同步）",
   "term.localEcho": "本地回显",
   "term.clear": "清屏",
 
