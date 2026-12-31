@@ -195,6 +195,7 @@ export class LogViewPage {
   private renderTimer: number | null = null;
   /** 积满半页就合并后续批次，跟随时只挂载视口内的页 */
   private flooded = false;
+  private preview = false;
 
   // ── 容器尺寸（侧栏开合 / 窗口缩放 / 浮窗拉伸 / 切标签页）──
   /** 上次观察到的滚动容器内部尺寸，用于判重（ResizeObserver 会连发多次） */
@@ -248,6 +249,8 @@ export class LogViewPage {
       });
       // 松手即重判：拖出选区 → 继续暂停（用户要复制）；只是点一下 → 立即恢复实时
       const endPointerSelect = () => {
+        // 全局监听还会收到工具条、其他标签等处的松手事件，不能让它们同步重排日志。
+        if (!this.pointerSelecting) return;
         this.pointerSelecting = false;
         this.onSelectionMaybeChanged();
       };
@@ -301,8 +304,11 @@ export class LogViewPage {
   /** 行普遍很长 → 每页少放几行，直到清空或改设置 */
   private fitPages(): void {
     const perRow = this.chars / this.rows.length;
-    let n = this.rowsPerPage;
-    while (n > 25 && Math.min(n, this.rows.length) * perRow > MAX_PAGE_CHARS) n = Math.ceil(n / 2);
+    // 已有跳过提示时，二进制流的一页可能排版几十万个字符。缩小一次挂载的页，
+    // 仍保留全部已收到的行与用户设置，避免来回翻页或每批滚动都重排几百行。
+    let n = this.preview ? Math.min(64, this.rowsPerPage) : this.rowsPerPage;
+    const budget = this.preview ? 32_768 : MAX_PAGE_CHARS;
+    while (n > (this.preview ? 8 : 25) && Math.min(n, this.rows.length) * perRow > budget) n = Math.ceil(n / 2);
     this.repage(n);
   }
 
@@ -462,7 +468,7 @@ export class LogViewPage {
       this.armSelectionProbe();
       return;
     }
-    this.flushPausedRenders();
+    if (this.selProbe !== null) this.flushPausedRenders();
   }
 
   /** selectionchange 缺失时的兜底：60ms 轮询一次选区是否消失（与 60fps 渲染节奏同量级） */
@@ -797,7 +803,10 @@ export class LogViewPage {
       window.getSelection?.()?.removeAllRanges();
       paused = false;
     }
-    if (paused) this.trim(true);
+    if (paused) {
+      this.armSelectionProbe();
+      this.trim(true);
+    }
     // 旧行在渲染时才丢：主线程忙到定时器迟迟轮不到时，超出两成就不再等
     else if (this.rows.length > Math.max(this.maxRows * 1.2, this.maxRows + this.rowsPerPage * 2) || this.chars > this.maxChars * 1.2)
       this.renderNow();
@@ -806,6 +815,7 @@ export class LogViewPage {
 
   /** 数据太快，此处跳过了一部分：占一行注明，不留看不出来的缺口。随本批一起渲染 */
   private noteSkipped(text: string, anchor: number): void {
+    this.preview = true;
     this.closeOpenRow();
     const row: Row = { ts: 0, anchor, tsText: "", text, segments: [{ text }], rawHex: "", dir: "rx", vis: true, note: true };
     this.rows.push(row);
@@ -823,7 +833,10 @@ export class LogViewPage {
 
   private renderNow(): void {
     this.stopRenderTimer();
-    if (this.hasLiveSelection()) return this.trim(true); // 等待期间开始了选择：留给 flushPausedRenders
+    if (this.hasLiveSelection()) {
+      this.armSelectionProbe();
+      return this.trim(true); // 等待期间开始了选择：留给 flushPausedRenders
+    }
     const start = performance.now();
     this.fitPages();
     const calmed = this.flooded;
@@ -1461,6 +1474,7 @@ export class LogViewPage {
   clear() {
     this.stopRenderTimer();
     this.flooded = false;
+    this.preview = false;
     this.restUntil = 0;
     this.view.replaceChildren();
     this.cutNote = null;

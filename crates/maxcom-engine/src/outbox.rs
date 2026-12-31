@@ -15,10 +15,13 @@ use std::sync::{Condvar, Mutex};
 /// 每个窗口每类数据最多有几批发出去了还没确认
 const IN_FLIGHT: usize = 2;
 /// 一批最多多少，免得单批就让界面停顿
-const BATCH_ROWS: usize = 4000;
-const BATCH_BYTES: usize = 1024 * 1024;
-/// 终端解析比收发区入队慢得多，原始字节一批要小些
-const BATCH_RAW: usize = 256 * 1024;
+const BATCH_ROWS: usize = 1000;
+const BATCH_BYTES: usize = 128 * 1024;
+/// 原始字节还要经过 base64、协议解析和 xterm。即使只有两批在途，也不要一批就占满主线程。
+const BATCH_RAW: usize = 16 * 1024;
+/// 已超出积压上限时只预览最新的一小段，不能一直追赶几秒前的旧数据。
+const PREVIEW_ROWS: usize = 128;
+const PREVIEW_BYTES: usize = 48 * 1024;
 /// 攒着的上限：界面忙上几秒也不必跳过
 const MAX_ROWS: usize = 40_000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -139,7 +142,7 @@ impl<S> Outbox<S> {
     pub fn entries(&self, session: &str, items: &[LogEntryDto], anchor_ms: u64) {
         self.push(session, Kind::Entries, |b| {
             b.anchor_ms = anchor_ms;
-            b.push_items(items);
+            b.merge_items(items, MAX_ROWS, MAX_BYTES);
         });
     }
 
@@ -170,6 +173,10 @@ impl<S> Outbox<S> {
         for s in g.streams.iter_mut() {
             if let Some(i) = s.backlogs.iter().position(|b| b.session == session) {
                 let mut b = s.backlogs.remove(i).unwrap();
+                // 状态事件不等 ACK，不允许在断开时把整个积压（最多数 MB）塞进一条消息。
+                // 小尾批仍完整交付，避免断开时吞掉命令的最后一段响应。
+                b.trim_raw(256 * 1024);
+                b.merge_items(&[], 4000, 1024 * 1024);
                 s.in_flight += 1;
                 g.urgent
                     .push_back(b.take(&s.window, s.kind, usize::MAX, usize::MAX));
@@ -228,46 +235,71 @@ impl Backlog {
     }
 
     fn push_raw(&mut self, data: &[u8]) {
-        self.raw.extend(data);
-        if self.raw.len() <= MAX_RAW {
+        // 单块就超过上限时，已经被覆盖的旧字节不必再复制。
+        if data.len() >= MAX_RAW {
+            self.skipped += (self.raw.len() + data.len() - MAX_RAW) as u64;
+            self.raw.clear();
+            self.raw.extend(&data[data.len() - MAX_RAW..]);
+        } else {
+            self.raw.extend(data);
+        }
+        if self.raw.len() > MAX_RAW {
+            self.trim_raw(MAX_RAW / 2);
+        }
+    }
+
+    fn trim_raw(&mut self, limit: usize) {
+        if self.raw.len() <= limit {
             return;
         }
-        // 一次让出一半，并从行首接上：从转义序列中间接上，后面的颜色与光标全乱
-        let mut cut = self.raw.len() - MAX_RAW / 2;
-        let line = self.raw.range(cut..).take(4096).position(|&c| c == b'\n');
+        // 尽可能从行首接上，至少保留末尾一个字节，确保能送出跳过提示。
+        let mut cut = self.raw.len() - limit;
+        let line = self
+            .raw
+            .range(cut..)
+            .take(4096.min(limit - 1))
+            .position(|&c| c == b'\n');
         cut += line.map_or(0, |i| i + 1);
         self.raw.drain(..cut);
         self.skipped += cut as u64;
     }
 
-    fn push_items(&mut self, items: &[LogEntryDto]) {
-        for e in items {
-            self.bytes += size(e);
-            self.items.push_back(e.clone());
-            // 行首丢了就丢完整行，从下一行接上。缺口的注明不能跟着丢：并成一条留在最前面
-            let mut gap: Option<LogEntryDto> = None;
-            while self.items.len() > MAX_ROWS
-                || (self.items.len() > 1 && (self.bytes > MAX_BYTES || self.torn))
-            {
-                let e = self.items.pop_front().unwrap();
-                self.bytes -= size(&e);
-                if e.skipped > 0 {
-                    let before = gap.map_or(0, |g| g.skipped);
-                    gap = Some(LogEntryDto::gap(e.ts_ms, before + e.skipped));
-                    self.torn = false; // 缺口之后本就另起一行
-                    continue;
-                }
+    /// 先按合并后的大小淘汰旧行，避免在锁内克隆随即就要丢掉的几万行字符串。
+    fn merge_items(&mut self, mut incoming: &[LogEntryDto], rows: usize, bytes: usize) {
+        self.bytes += incoming.iter().map(size).sum::<usize>();
+        // 行首丢了就丢完整行，从下一行接上。引擎此前报告的字节缺口必须保留。
+        let mut gap: Option<LogEntryDto> = None;
+        while self.items.len() + incoming.len() > rows
+            || (self.items.len() + incoming.len() > 1 && (self.bytes > bytes || self.torn))
+        {
+            let old = self.items.pop_front();
+            let e = old.as_ref().unwrap_or_else(|| {
+                let (first, rest) = incoming.split_first().unwrap();
+                incoming = rest;
+                first
+            });
+            self.bytes -= size(e);
+            if e.skipped > 0 {
+                let before = gap.map_or(0, |g| g.skipped);
+                gap = Some(LogEntryDto::gap(e.ts_ms, before + e.skipped));
+                self.torn = false;
+            } else {
                 self.skipped += u64::from(!e.partial);
                 self.torn = e.partial;
             }
-            if let Some(g) = gap {
-                self.bytes += size(&g);
-                self.items.push_front(g);
-            }
+        }
+        self.items.extend(incoming.iter().cloned());
+        if let Some(g) = gap {
+            self.bytes += size(&g);
+            self.items.push_front(g);
         }
     }
 
     fn take<S>(&mut self, window: &str, kind: Kind, rows: usize, bytes: usize) -> Msg<S> {
+        if self.skipped > 0 || self.torn {
+            self.trim_raw(BATCH_RAW);
+            self.merge_items(&[], PREVIEW_ROWS, PREVIEW_BYTES);
+        }
         let (window, session) = (window.to_string(), self.session.clone());
         let skipped = std::mem::take(&mut self.skipped) + u64::from(self.torn);
         self.torn = false;
@@ -548,6 +580,58 @@ mod tests {
         o.attach("main", Kind::Entries, None); // 页面重新加载：不欠旧账
         assert!(o.try_next().is_none());
         assert_eq!(o.inner.lock().unwrap().streams.len(), 1);
+    }
+
+    #[test]
+    fn disconnect_never_flushes_a_multimegabyte_preview() {
+        let o = Outbox::default();
+        o.attach("main", Kind::Raw, None);
+        o.attach("main", Kind::Entries, None);
+        let total = MAX_RAW - 1;
+        o.raw("a", &vec![b'x'; total]);
+        o.entries("a", &items(0, MAX_ROWS - 1), 0);
+        o.state("a", "closed");
+        let Some(Msg::Raw { data, skipped, .. }) = o.try_next() else {
+            panic!("raw must precede the state");
+        };
+        assert!(data.len() <= BATCH_RAW);
+        assert_eq!(data.len() + skipped as usize, total);
+        let Some(Msg::Entries { items, skipped, .. }) = o.try_next() else {
+            panic!("entries must precede the state");
+        };
+        assert!(items.len() <= PREVIEW_ROWS);
+        assert_eq!(skipped as usize + items.len(), MAX_ROWS - 1);
+        assert_eq!(items.last().unwrap().ts_ms as usize, MAX_ROWS - 2);
+        assert!(matches!(o.try_next(), Some(Msg::State("closed"))));
+        assert!(o.try_next().is_none());
+    }
+
+    #[test]
+    fn oversized_burst_preserves_tail_and_gap_counts_for_each_window() {
+        let o = Outbox::<()>::default();
+        let total = MAX_RAW * 3 + 7;
+        let bytes: Vec<u8> = (0..total).map(|n| (n % 251) as u8).collect();
+        for win in ["main", "popup"] {
+            o.attach(win, Kind::Raw, None);
+        }
+        o.raw("a", b"old");
+        o.raw("a", &bytes);
+        for win in ["main", "popup"] {
+            let Some(Msg::Raw {
+                window,
+                skipped,
+                data,
+                ..
+            }) = o.try_next()
+            else {
+                panic!("missing preview");
+            };
+            assert_eq!(window, win);
+            assert!(data.len() <= BATCH_RAW);
+            assert_eq!(data, bytes[total - data.len()..]);
+            assert_eq!(skipped as usize + data.len(), total + 3);
+        }
+        assert!(o.try_next().is_none());
     }
 
     #[test]

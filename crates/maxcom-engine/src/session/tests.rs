@@ -1,3 +1,5 @@
+mod usb_hs;
+
 use super::*;
 use crate::transport::TransportWrite;
 use crossbeam_channel::bounded;

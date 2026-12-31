@@ -72,6 +72,12 @@ for (const lang of ["zh", "en"]) {
   check(lang + " 仅导入 DBC 不会自动转发", await source.inputValue() === "stream");
   await ui("[data-can-plot]").check();
   await ui("[data-can-filter]").fill("hidden");
+  // 缺口前后各半帧，拼起来恰好是合法帧。不能把它作为第 5 个样本送给绘图。
+  await page.evaluate((frame) => {
+    const session = document.querySelector(".tab.active").dataset.sessionId;
+    window.__ENG.emit("conn://raw", { session, b64: btoa(frame.slice(0, 4)) });
+    window.__ENG.emit("conn://raw", { session, b64: btoa(frame.slice(4) + "\r"), skipped: 4096 });
+  }, frames[0]);
   await feed(frames);
   await show("plot");
   await waitForSamples(4);

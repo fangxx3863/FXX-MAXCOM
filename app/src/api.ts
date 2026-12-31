@@ -344,11 +344,25 @@ export interface StateEvt {
   state: ConnState;
 }
 
-/**
- * 订阅一类收到的数据（only = 只要这个会话的）。处理完一批才确认，引擎据此决定发多快：
- * 未确认时新数据在引擎里合并，再多就跳过并给出数量，事件不会越堆越多。
- */
-async function subscribe<T>(event: string, kind: "raw" | "entries", only: string | undefined, handle: (p: T) => unknown): Promise<void> {
+// WebView 分发与 JSON 解析发生在监听回调之前，布局和绘制又在它之后。
+// 只按回调耗时限流会漏掉这两头。大批次至少留出一帧，积压已溢出时降低预览频率。
+// 平常收到的短响应不等定时器，隐藏窗口也不依赖 requestAnimationFrame 才能确认。
+type StreamPayload = { skipped?: number } & ({ b64: string } | EntriesBatch);
+
+function previewDelay(p: StreamPayload): number {
+  if (p.skipped) return 50;
+  if ("b64" in p) return p.b64.length >= 16_384 ? 32 : 0;
+  if (p.items.length >= 256) return 32;
+  let bytes = 0;
+  for (const item of p.items) {
+    bytes += item.text.length + item.raw_hex.length;
+    if (bytes >= 32_768) return 32;
+  }
+  return 0;
+}
+
+/** 订阅一类收到的数据（only = 只要这个会话的）。处理完一批才确认，引擎据此决定发多快。 */
+async function subscribe<T extends StreamPayload>(event: string, kind: "raw" | "entries", only: string | undefined, handle: (p: T) => unknown): Promise<void> {
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const target = { kind: "WebviewWindow" as const, label: getCurrentWebviewWindow().label };
   await listen<T>(
@@ -361,7 +375,8 @@ async function subscribe<T>(event: string, kind: "raw" | "entries", only: string
         // 处理一批很费时就歇一歇再要下一批，把时间留给界面操作
         const cost = performance.now() - start;
         const ack = () => void invoke("ack_events", { kind }).catch(() => {});
-        if (cost > 8) setTimeout(ack, Math.min(cost * 2, 200));
+        const delay = Math.max(previewDelay(e.payload), cost > 8 ? Math.min(cost * 2, 200) : 0);
+        if (delay) setTimeout(ack, delay);
         else ack();
       }
     },
