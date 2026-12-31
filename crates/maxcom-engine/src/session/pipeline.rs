@@ -62,6 +62,10 @@ impl RxPipeline {
     }
 }
 
+/// 提前分批：日志行和原始字节都设上限，防止密集短行或无换行二进制撑大单批。
+const LOG_BATCH_ROWS: usize = 4096;
+const LOG_BATCH_BYTES: usize = 256 * 1024;
+
 /// 用户断开或重新连接后，处理积压数据的时限：要干脆，不能被刷屏的数据拖住
 const DRAIN_LIMIT: Duration = Duration::from_secs(1);
 
@@ -255,11 +259,14 @@ impl SessionManager {
         let log_q = active.bus.subscribe("log");
         let ev = self.events.clone();
         let log_capture = self.log_capture.clone();
+        let recording = log_capture.clone();
         let deliver = move |batch: &mut Vec<LogEntryDto>| {
             if let Some(cap) = log_capture.lock().unwrap().as_mut() {
                 cap.feed(batch, wall_anchor_ms());
             }
-            ev.entries(batch);
+            for rows in batch.chunks(LOG_BATCH_ROWS) {
+                ev.entries(rows);
+            }
             batch.clear();
         };
         let mut overdue = Overdue::new(&active.threads.stop);
@@ -278,6 +285,7 @@ impl SessionManager {
             let mut ended = false; // 读线程已结束，且数据全部取完
             let heartbeat = tick(Duration::from_millis(HEARTBEAT_MS));
             let mut last_flush = std::time::Instant::now();
+            let mut batch_bytes = 0;
             loop {
                 select! {
                     recv(cmd_rx) -> msg => match msg {
@@ -293,10 +301,29 @@ impl SessionManager {
                         // 会话对象已回收，但积压的数据还要处理完
                         Err(_) => cmd_rx = crossbeam_channel::never(),
                     },
-                    recv(log_q.ready()) -> _ => match log_q.try_recv() {
-                        Ok(chunk) => pipe.feed(chunk),
-                        Err(TryRecvError::Empty) => {}
-                        Err(TryRecvError::Disconnected) => ended = true,
+                    recv(log_q.ready()) -> _ => {
+                        // 文本捕获需要完整日志，按原有队列上限处理。原始捕获已在读线程独立记录。
+                        let next = if recording.lock().unwrap().is_some() {
+                            log_q.try_recv()
+                        } else {
+                            log_q.try_recv_preview()
+                        };
+                        match next {
+                            Ok(chunk) => {
+                                batch_bytes += chunk.bytes.len();
+                                pipe.feed(chunk);
+                                // 纯换行流在一个心跳内可能生成数十万行，避免堆积后长时间占用投递锁。
+                                if pipe.batch.len() >= LOG_BATCH_ROWS || batch_bytes >= LOG_BATCH_BYTES {
+                                    if !pipe.batch.is_empty() {
+                                        deliver(&mut pipe.batch);
+                                        last_flush = std::time::Instant::now();
+                                    }
+                                    batch_bytes = 0;
+                                }
+                            }
+                            Err(TryRecvError::Empty) => {}
+                            Err(TryRecvError::Disconnected) => ended = true,
+                        }
                     },
                     recv(heartbeat) -> _ => {
                         // 还有积压就不算空闲：是本线程落后了，不是设备停了。先取时刻再看队列，
@@ -307,6 +334,7 @@ impl SessionManager {
                         }
                         if !pipe.batch.is_empty() && last_flush.elapsed() >= Duration::from_millis(30) {
                             deliver(&mut pipe.batch);
+                            batch_bytes = 0;
                             last_flush = std::time::Instant::now();
                         }
                     }
@@ -349,7 +377,7 @@ impl SessionManager {
                 .spawn(move || {
                     let _lease = lease_p;
                     // 读线程结束后总线关闭，取完积压的数据 recv 才报错
-                    while let Ok(chunk) = plot_q.recv() {
+                    while let Ok(chunk) = plot_q.recv_preview() {
                         if chunk.is_boundary() {
                             plot.lock().unwrap().on_link_up(false);
                         } else if chunk.skipped > 0 {

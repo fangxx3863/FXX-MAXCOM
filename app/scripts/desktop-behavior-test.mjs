@@ -381,8 +381,16 @@ check("重存成功后结束捕获", hint().includes("/proc/x.log") && !recordin
   check("跳过的行数写在原位", texts()[0] === "row 1" && texts()[1].includes("12,345") && texts()[2] === "row 2", texts());
   const gap = { ts_ms: 4, text: "[SKIPPED 98765 BYTES]", segments: [], raw_hex: "", partial: false, dir: "rx", skipped: 98765 };
   a.emit("conn://entries", { session: a.sid(), skipped: 0, epoch_anchor_ms: 0, items: [{ ...items(4)[0], partial: true }, gap, ...items(5)] });
-  await until(() => texts()[2] === "row 5");
+  await until(() => acks("entries") === n + 4 && texts()[2] === "row 5");
   check("引擎没能处理的字节写在原位，半行不越过缺口", texts()[0] === "row 4" && texts()[1].includes("98,765 字节"), texts());
+  // IPC 解包和延后的布局开销不在 append 的计时内。即使回调很快，大批也要让出主线程。
+  const beforeBurst = n + 4;
+  a.emit("conn://entries", { session: a.sid(), epoch_anchor_ms: 0, items: items(...Array.from({ length: 1000 }, (_, i) => i)) });
+  await Promise.resolve();
+  await Promise.resolve();
+  const immediate = acks("entries");
+  const confirmed = await until(() => acks("entries") === beforeBurst + 1);
+  check("大批预览先让出事件循环再确认", immediate === beforeBurst && confirmed, { beforeBurst, immediate, final: acks("entries") });
   const r = acks("raw");
   a.emit("conn://raw", { session: a.sid(), skipped: 0, b64: "aGk=" });
   check("终端解析完才确认", acks("raw") === r && (await until(() => acks("raw") === r + 1)), acks("raw") - r);

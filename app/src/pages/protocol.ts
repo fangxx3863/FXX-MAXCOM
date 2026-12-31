@@ -22,7 +22,7 @@ export interface ProtoCtx {
 }
 
 export interface ProtoController {
-  onRaw?(bytes: Uint8Array): void;
+  onRaw?(bytes: Uint8Array, skipped?: number): void;
   onLine?(line: string): void;
   deactivate?(): void;
   destroy?(): void;
@@ -133,8 +133,10 @@ export class ProtocolPage {
   // ── 对外 API（main.ts 调用；方法签名保持不变）──
 
   /** 协议页全局路由喂入原始流（仅活动协议消费解析） */
-  onRaw(bytes: Uint8Array): void {
-    this.active?.onRaw?.(bytes);
+  onRaw(bytes: Uint8Array, skipped = 0): void {
+    // 界面预览跳过的区间是硬边界，不能把缺口两侧的数据拼成一个协议响应。
+    if (skipped) this.resetLine();
+    this.active?.onRaw?.(bytes, skipped);
     if (!this.active?.onLine) return;
     // 设备可能逐字节发送或一次送来多帧。超长行丢到下个边界，不把其尾部误认作新帧。
     const lines = this.decoder.decode(bytes, { stream: true }).split(/\r\n?|\n/);

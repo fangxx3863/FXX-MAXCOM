@@ -346,7 +346,11 @@ export class ModbusPanel implements ProtoController {
   // ── ProtoController 实现 ──
 
   /** 协议页全局路由喂入原始流（仅活动协议消费解析） */
-  onRaw(bytes: Uint8Array): void {
+  onRaw(bytes: Uint8Array, skipped = 0): void {
+    if (skipped) {
+      this.rxBus.clearBuf();
+      this.rxShow.length = 0;
+    }
     // 展示缓冲（不消费）
     this.rxShow.push(...bytes.subarray(-MAX_BUF));
     if (this.rxShow.length > MAX_BUF) this.rxShow.splice(0, this.rxShow.length - MAX_BUF);

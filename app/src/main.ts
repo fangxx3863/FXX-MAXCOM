@@ -30,7 +30,7 @@ wireTabs();
 onRaw((e) => {
   const s = sessions.get(e.session);
   if (!s) return;
-  s.protocolPage.onRaw(e.bytes);
+  s.protocolPage.onRaw(e.bytes, e.skipped);
   return s.terminalPage.feed(e.bytes, e.skipped);
 });
 onEntries((e) => {

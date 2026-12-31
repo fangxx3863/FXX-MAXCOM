@@ -12,8 +12,9 @@ use std::time::Duration;
 
 /// 能装下任何 UDP 报文；用更小的缓冲收，多出的部分会被内核直接丢掉
 const DATAGRAM_BUF: usize = 65536;
-/// 尽量加大内核接收缓冲：遥测类设备常成串突发，Windows 默认只有 64 KiB
-const RECV_BUFFER: usize = 1 << 20;
+/// 60 MB/s 下 1 MiB 只能缓冲约 17 ms。为短暂的调度停顿申请约 140 ms 余量，
+/// 系统可按自身上限缩减。队列满时 UDP 仍可能丢包。
+const RECV_BUFFER: usize = 8 << 20;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn open(host: &str, port: u16, cancel: &AtomicBool) -> io::Result<ConnPair> {
@@ -32,7 +33,10 @@ pub fn open(host: &str, port: u16, cancel: &AtomicBool) -> io::Result<ConnPair> 
         }
     });
     let sock = sock.ok_or_else(|| last.unwrap_or(ErrorKind::AddrNotAvailable.into()))?;
-    let _ = socket2::SockRef::from(&sock).set_recv_buffer_size(RECV_BUFFER);
+    let socket = socket2::SockRef::from(&sock);
+    if socket.set_recv_buffer_size(RECV_BUFFER).is_err() {
+        let _ = socket.set_recv_buffer_size(1 << 20);
+    }
     let max_payload = max_payload(sock.peer_addr()?);
     let sock = Arc::new(sock);
     Ok(ConnPair {

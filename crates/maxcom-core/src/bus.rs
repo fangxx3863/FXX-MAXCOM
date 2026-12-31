@@ -71,6 +71,8 @@ struct State {
     chunks: VecDeque<Chunk>,
     /// 积压量，含每块的开销
     queued: usize,
+    /// 已确认是高压预览时，短时间维持较低的重新追赶门槛（按到达时间）。
+    preview_until: u64,
     /// 正在跳过：等积压降到一半再接上，否则每腾出一块就断一次
     skipping: bool,
     /// 已跳过、还没告诉消费者的字节数，以及从何时开始
@@ -167,6 +169,47 @@ impl State {
         (skipped > 0).then(|| Chunk::gap(skipped, self.skipped_at))
     }
 
+    /// 无流控的实时预览：大流量且明显落后才追到最新一块。以到达时间差判断，
+    /// 不因设备停发或时钟经过而丢掉小流量数据。绝不跨越发送回显、换源或已有缺口。
+    fn trim_preview(&mut self) -> Option<(Chunk, Vec<Chunk>)> {
+        // 低速链路即使消费线程暂停数秒，也应保留原本能放进队列的数据。
+        const PREVIEW_BYTES_PER_MS: u64 = 2_000;
+        let at = self.chunks.front()?.at_ms;
+        let last = self.chunks.back()?.at_ms;
+        let lag = last.saturating_sub(at);
+        let payload = self.queued - self.chunks.len() * CHUNK_OVERHEAD;
+        // 60 MB/s 下 80 ms 就积压了近 5 MB。追赶后先用一帧的门槛，避免反复积起长尾。
+        let (backlog, delay) = if last < self.preview_until {
+            (512 * 1024, 16)
+        } else {
+            (2 * 1024 * 1024, 80)
+        };
+        if payload < backlog
+            || lag < delay
+            || (payload as u64) < lag.saturating_mul(PREVIEW_BYTES_PER_MS)
+        {
+            return None;
+        }
+
+        let mut dropped = 0;
+        let mut bytes = 0;
+        for c in self.chunks.iter().take(self.chunks.len() - 1) {
+            if c.dir != Dir::Rx || c.bytes.is_empty() {
+                break;
+            }
+            dropped += 1;
+            bytes += c.bytes.len();
+        }
+        if dropped == 0 {
+            return None;
+        }
+        self.preview_until = last.saturating_add(300);
+        self.queued -= bytes + dropped * CHUNK_OVERHEAD;
+        // 旧块交给消费者在锁外释放，读线程不等数千次释放。
+        let old = self.chunks.drain(..dropped).collect();
+        Some((Chunk::gap(bytes as u64, at), old))
+    }
+
     fn take(&mut self) -> Option<Chunk> {
         let Some(chunk) = self.chunks.pop_front() else {
             return self.take_gap();
@@ -206,7 +249,25 @@ impl Subscription {
     }
 
     pub fn try_recv(&self) -> Result<Chunk, TryRecvError> {
+        self.try_recv_inner(false)
+    }
+
+    /// 实时预览允许在严重落后时跳过旧接收块并返回精确缺口；有流控的源仍逐块取。
+    pub fn try_recv_preview(&self) -> Result<Chunk, TryRecvError> {
+        self.try_recv_inner(true)
+    }
+
+    fn try_recv_inner(&self, preview: bool) -> Result<Chunk, TryRecvError> {
         let mut s = self.queue.state.lock().unwrap();
+        if preview && !self.queue.can_wait {
+            if let Some((gap, old)) = s.trim_preview() {
+                // 仍有最新一块，下次 select! 需要再次醒来。
+                let _ = self.queue.ready.try_send(());
+                drop(s);
+                drop(old);
+                return Ok(gap);
+            }
+        }
         let got = match s.take() {
             Some(chunk) => Ok(chunk),
             None if s.closed => Err(TryRecvError::Disconnected),
@@ -224,8 +285,17 @@ impl Subscription {
 
     /// 等到有数据；总线已关闭且取完时报错
     pub fn recv(&self) -> Result<Chunk, RecvError> {
+        self.recv_inner(false)
+    }
+
+    /// 与 [`Self::try_recv_preview`] 相同的预览策略，等到有数据再返回。
+    pub fn recv_preview(&self) -> Result<Chunk, RecvError> {
+        self.recv_inner(true)
+    }
+
+    fn recv_inner(&self, preview: bool) -> Result<Chunk, RecvError> {
         loop {
-            match self.try_recv() {
+            match self.try_recv_inner(preview) {
                 Ok(chunk) => return Ok(chunk),
                 Err(TryRecvError::Disconnected) => return Err(RecvError),
                 Err(TryRecvError::Empty) => self.ready.recv()?,
@@ -380,6 +450,68 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn preview_skips_old_rx_only_and_preserves_order_and_counts() {
+        let bus = Bus::new(false);
+        let view = bus.subscribe("log");
+        let full = bus.subscribe("log");
+        let block = vec![0; 1024 * 1024];
+        bus.publish(&block, 1, 0);
+        bus.publish(&block, 2, 0);
+        bus.publish_to("log", b"echo", Dir::Tx, 3);
+        bus.stream_boundary(4);
+        bus.publish(b"fresh", 101, 0);
+        view.ready().recv().unwrap();
+        let gap = view.try_recv_preview().unwrap();
+        assert_eq!((gap.skipped, gap.at_ms), (2 * block.len() as u64, 1));
+        view.ready().try_recv().unwrap();
+        assert_eq!(view.recv_preview().unwrap().bytes, b"echo");
+        assert!(view.recv_preview().unwrap().is_boundary());
+        assert_eq!(view.recv_preview().unwrap().bytes, b"fresh");
+        assert!(view.is_empty());
+        assert_eq!(view.queue.state.lock().unwrap().queued, 0);
+        // 同一总线的完整订阅（如日志捕获）没有受影响。
+        for _ in 0..2 {
+            assert_eq!(full.recv().unwrap().bytes, block);
+        }
+    }
+
+    #[test]
+    fn preview_returns_to_normal_after_the_burst() {
+        let bus = Bus::new(false);
+        let view = bus.subscribe("plot");
+        let block = vec![0; 512 * 1024];
+        bus.publish(&vec![0; 2 << 20], 0, 0);
+        bus.publish(b"first", 100, 0);
+        assert_eq!(view.recv_preview().unwrap().skipped, 2 << 20);
+        assert_eq!(view.recv_preview().unwrap().bytes, b"first");
+        bus.publish(&block, 101, 0);
+        bus.publish(b"latest", 121, 0);
+        assert_eq!(view.recv_preview().unwrap().skipped, block.len() as u64);
+        assert_eq!(view.recv_preview().unwrap().bytes, b"latest");
+        bus.publish(&block, 501, 0);
+        bus.publish(b"normal", 521, 0);
+        assert_eq!(view.recv_preview().unwrap().bytes, block);
+        assert_eq!(view.recv_preview().unwrap().bytes, b"normal");
+    }
+
+    #[test]
+    fn preview_keeps_small_or_recent_streams_and_throttled_sources() {
+        for (wait, size, elapsed) in [
+            (false, 1024, 2000),
+            (false, 2 << 20, 5),
+            (false, 2 << 20, 2000),
+            (true, 2 << 20, 100),
+        ] {
+            let bus = Bus::new(wait);
+            let view = bus.subscribe("log");
+            bus.publish(&vec![0; size], 0, 0);
+            bus.publish(b"last", elapsed, 0);
+            assert_eq!(view.recv_preview().unwrap().bytes.len(), size);
+            assert_eq!(view.recv_preview().unwrap().bytes, b"last");
+        }
+    }
+
+    #[test]
     fn publish_to_targets_single_topic() {
         let bus = Bus::new(true);
         let log = bus.subscribe("log");
@@ -480,9 +612,14 @@ mod tests {
                 b.throttle();
             }
         });
-        std::thread::sleep(Duration::from_millis(50));
+        // Windows CI 的繁忙机器上，发布线程 50 ms 内不一定已填满队列。
         let queued = || slow.queue.state.lock().unwrap().queued;
-        assert!((LIMIT..LIMIT + 200).contains(&queued()), "{}", queued());
+        let start = std::time::Instant::now();
+        while queued() <= LIMIT && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let n = queued();
+        assert!((LIMIT..LIMIT + 200).contains(&n), "{n}");
         assert_eq!(bus.subscriber_count(), 1, "等待期间不占锁");
         let mut got = vec![];
         while got.len() < LIMIT * 2 {
