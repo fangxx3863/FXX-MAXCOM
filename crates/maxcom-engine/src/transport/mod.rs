@@ -366,6 +366,16 @@ pub struct ConnPair {
     pub label: String,
 }
 
+/// Android 由应用提供 USB Host 驱动。引擎仍使用普通串口配置、读写线程和重连逻辑。
+#[cfg(target_os = "android")]
+pub trait AndroidSerial: Send + Sync {
+    fn discover(&self) -> Vec<PortInfo>;
+    fn open(&self, config: &ConnConfig, cancel: &AtomicBool) -> io::Result<ConnPair>;
+}
+
+#[cfg(target_os = "android")]
+pub static ANDROID_SERIAL: std::sync::OnceLock<Box<dyn AndroidSerial>> = std::sync::OnceLock::new();
+
 /// 打开连接（按配置分发）。串口未编译 feature 时返回明确错误。
 ///
 /// `cancel` 置位后尽快放弃并返回错误。自动重连在会话读线程里调用本函数，
@@ -420,7 +430,12 @@ pub fn open(config: &ConnConfig, cancel: &AtomicBool) -> io::Result<ConnPair> {
         )),
         #[cfg(feature = "serial")]
         ConnConfig::Serial { .. } => serial::open(config),
-        #[cfg(not(feature = "serial"))]
+        #[cfg(all(target_os = "android", not(feature = "serial")))]
+        ConnConfig::Serial { .. } => ANDROID_SERIAL
+            .get()
+            .ok_or_else(|| io::Error::other("Android USB 串口驱动未初始化"))?
+            .open(config, cancel),
+        #[cfg(not(any(feature = "serial", target_os = "android")))]
         ConnConfig::Serial { .. } => Err(io::Error::other(
             "serial support not compiled (feature \"serial\")",
         )),
@@ -472,7 +487,14 @@ pub fn discover_serial_ports() -> Vec<PortInfo> {
     {
         serial::discover()
     }
-    #[cfg(not(feature = "serial"))]
+    #[cfg(all(target_os = "android", not(feature = "serial")))]
+    {
+        ANDROID_SERIAL
+            .get()
+            .map(|driver| driver.discover())
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(feature = "serial", target_os = "android")))]
     {
         Vec::new()
     }

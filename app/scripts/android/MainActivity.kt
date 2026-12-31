@@ -22,6 +22,8 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // Wry 已装载本地库。仅保留 Application Context，避免旋转时泄漏 Activity。
+    UsbSerial(applicationContext).install()
   }
 
   override fun onWebViewCreate(webView: WebView) {

@@ -2,6 +2,9 @@
 //! 业务逻辑全部在 maxcom-core / maxcom-engine；本 crate 只做参数搬运与事件发射。
 //! 多会话：每个标签页一个 SessionManager（见 commands::AppState），事件按 session 标签路由。
 
+#[cfg(target_os = "android")]
+mod android_serial;
+
 mod automation;
 pub mod commands;
 pub mod events;

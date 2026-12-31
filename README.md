@@ -103,7 +103,7 @@ PR 的 Actions 提供 `MAXCOM-windows-x64`。上游 main 通过检查后更新 [
 - **Windows**：NSIS 安装器、便携单文件 `.exe`、便携单文件 `.zip`
 - **Linux**：`.deb` / `.AppImage`、便携单文件、便携单文件 `.zip`
 - **macOS**（构建成功时）：`.dmg`、便携 `MAXCOM.app` 的 `.zip`
-- **Android**：可安装 `.apk`
+- **Android**：可安装 `.apk`，支持通过 OTG 连接 [USB 串口](app/scripts/android/README.md)。
 
 ## 📁 项目结构
 
@@ -238,7 +238,7 @@ Pushing a `v*` tag creates a release automatically. Tags containing `-` (for exa
 - **Windows**: NSIS installer, portable single-file `.exe`, and portable `.zip`
 - **Linux**: `.deb` / `.AppImage`, portable single-file, and portable `.zip`
 - **macOS** packages a `.dmg` and a portable `MAXCOM.app` `.zip` when the build succeeds.
-- **Android**: installable `.apk`
+- **Android**: installable `.apk` with [USB serial](app/scripts/android/README.md) over OTG.
 
 ## 📁 Project structure
 

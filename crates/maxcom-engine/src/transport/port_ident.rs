@@ -99,7 +99,7 @@ fn list_ports() -> Vec<PortInfo> {
     #[cfg(feature = "serial")]
     let ports = super::serial::discover_for_identity();
     #[cfg(not(feature = "serial"))]
-    let ports = Vec::new();
+    let ports = super::discover_serial_ports();
     #[cfg(test)]
     let ports = {
         let mut ports = ports;

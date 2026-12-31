@@ -72,8 +72,19 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.platform.outputs.android }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - name: 检查 Android 原生代码是否变动
+        id: platform
+        if: github.event_name == 'pull_request'
+        run: |
+          # 用 PR 的合并提交对比第一父提交，只检测本次引入的原生改动。
+          changed="$(git diff --name-only HEAD^1 HEAD -- app/scripts/android/ app/scripts/android-native-patch.sh ':(glob)**/*android*.rs' app/src-tauri/tauri.android.conf.json)"
+          if [[ -n "$changed" ]]; then echo 'android=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -252,10 +263,10 @@ jobs:
           path: dist-artifacts/*
           if-no-files-found: error
 
-  # Android：安装 SDK/NDK + Rust android targets，编译 APK（serial/rtt 经 mobile feature 禁用）
+  # Android 原生代码需在合并前实际编译 APK，普通桌面改动仍只跑常规检查。
   android-build:
     needs: [core-engine, tauri-shell, frontend]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || needs.frontend.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -298,6 +309,9 @@ jobs:
         run: |
           mkdir -p dist-artifacts
           find app/src-tauri/gen/android -name "*.apk" -exec cp {} dist-artifacts/ \;
+          for apk in dist-artifacts/*.apk; do
+            python3 app/scripts/android/verify-apk.py "$apk"
+          done
           ls -la dist-artifacts
       - uses: actions/upload-artifact@v7
         with:
