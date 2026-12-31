@@ -113,7 +113,12 @@ repositories {
     }
 }
 dependencies {
-    implementation("com.github.mik3y:usb-serial-for-android:3.12.0")
+    // 3.12.0 的驱动是纯 Java，但其 POM 会引入 Kotlin 2.2 和 annotation 1.10。
+    // 仅排除此依赖边，由 Tauri 工程选择与自身 Kotlin 编译器兼容的版本。
+    implementation("com.github.mik3y:usb-serial-for-android:3.12.0") {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+        exclude(group = "androidx.annotation", module = "annotation")
+    }
 }
 KTS
 fi
